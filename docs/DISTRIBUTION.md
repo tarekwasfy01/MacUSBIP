@@ -10,7 +10,16 @@ SIGN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db" \
 ./scripts/build-universal.sh
 ```
 
-This signing path deliberately does not embed a Development profile. It also cannot claim the restricted HCI entitlement unless a matching Developer ID provisioning profile authorizing HCI is available. The Development profile used for local HID validation is not a substitute and must not be copied into a public artifact.
+For USB host access, Apple must enable the IO USB Host Controller Interface capability for the App ID and issue a matching **Developer ID** provisioning profile. Pass that profile explicitly:
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Example (TEAMID)" \
+SIGN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db" \
+SIGN_PROFILE="/path/to/DeveloperID.provisionprofile" \
+./scripts/build-universal.sh
+```
+
+The profile must match the app identifier and Developer ID certificate, include `com.apple.developer.usb.host-controller-interface`, and have `ProvisionsAllDevices`. A Development profile limited to registered Macs is not a substitute. Keep the profile out of source control; the build embeds it in the signed app.
 
 ## Signed installer package
 
@@ -32,4 +41,4 @@ xcrun stapler staple dist/MacUSBIP-0.1.32.pkg
 xcrun stapler validate dist/MacUSBIP-0.1.32.pkg
 ```
 
-Notarization confirms Apple's malware scan and signature policy; it does not grant restricted entitlements. A notarized Developer ID build without HCI authorization still cannot attach USB devices through the virtual host controller.
+Notarization confirms Apple's malware scan and signature policy; it does not grant restricted entitlements. Complete notarization and staple the ticket before publishing a binary release.

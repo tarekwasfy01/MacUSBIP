@@ -16,10 +16,10 @@
 
 ## Apple entitlement and public binaries
 
-The tested HID attach was run with a Development signature and a Development provisioning profile that includes `com.apple.developer.usb.host-controller-interface` for two registered Macs. The profile is not a public release credential and must not be checked in or attached to a public release.
+The original HID attach test was run with a Development signature and a Development provisioning profile on two registered Macs. A separate Developer ID provisioning profile has since been generated with `ProvisionsAllDevices` and `com.apple.developer.usb.host-controller-interface`, and is embedded in the locally signed universal build. Do not check either provisioning profile into source control.
 
-Developer ID signing and notarization do not themselves grant the HCI entitlement. A public attach-capable binary requires an Apple-authorized Developer ID provisioning profile for this entitlement. Until that is available, a Developer ID build may install and open but cannot be represented as generally able to attach devices.
+The Developer ID app and installer have trusted Apple timestamps and the app signature verifies locally. Notarization and HID attach on a clean Mac are still pending. Keep the binary release in draft until both are complete.
 
 ## Release status
 
-The source can be published under the licenses in this repository. A public binary release must state its HCI entitlement status and must not include the restricted development profile. Do not describe the alpha as generally HID-capable until the distributed signature is verified to carry an Apple-authorized HCI entitlement and a clean install/attach test succeeds on a Mac not limited by the Development profile.
+The source can be published under the licenses in this repository. A public binary release must state its HCI entitlement status and must not include the Development profile. Do not describe the alpha as tested on arbitrary Macs until a clean install/attach test succeeds on a Mac not limited by the Development profile.

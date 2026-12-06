@@ -34,7 +34,7 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     if [[ ! -f "$SIGN_PROFILE" ]]; then echo "SIGN_PROFILE does not exist: $SIGN_PROFILE" >&2; exit 2; fi
     cp "$SIGN_PROFILE" "$TEMP/Contents/embedded.provisionprofile"
   fi
-  for RELATIVE in Contents/Library/Helpers/USBIPMacServer Contents/Frameworks/libCommon.dylib Contents/Frameworks/libUSBIPDCore.dylib Contents/Frameworks/libUSBIPMac.dylib; do
+  for RELATIVE in Contents/Frameworks/libCommon.dylib Contents/Frameworks/libUSBIPDCore.dylib Contents/Frameworks/libUSBIPMac.dylib Contents/Library/Helpers/USBIPMacServer Contents/MacOS/USBIPMac; do
     if [[ -n "${SIGN_PROFILE:-}" ]]; then
       codesign "${SIGN_ARGS[@]}" --options runtime "$TEMP/$RELATIVE"
     else

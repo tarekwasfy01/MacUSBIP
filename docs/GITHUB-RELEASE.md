@@ -11,20 +11,18 @@
 
 ## Current release gate
 
-The source tree and local signed artifacts are prepared, but this build is not
-ready to be advertised as an attach-capable public alpha:
+The source tree and signed artifacts are prepared, but this build is not ready
+to be advertised as an attach-capable public alpha:
 
-1. The HID attach passed only with the Apple Development profile on registered
-   test Macs. The Developer ID app has no HCI entitlement, so its attach path
-   is not generally authorized.
-2. The current Developer ID app and package have trusted timestamps but have
-   not been notarized.
+1. The Developer ID app now embeds an all-devices Developer ID profile with the
+   HCI entitlement. A clean-machine HID attach test is still required.
+2. The Developer ID app and package have trusted timestamps but have not been
+   notarized.
 
-The source repository can be public with this limitation stated clearly. Keep
-the binary release as a draft until Apple authorizes a distributable HCI
-entitlement and the distribution build passes a clean-machine HID test. Never
-upload the restricted development profile or claim public HID attach support
-before then.
+The source repository can be public with these limitations stated clearly.
+Keep the binary release as a draft until notarization and a clean-machine HID
+attach test pass. Never upload the development profile; the signed app embeds
+the Developer ID profile required for its HCI entitlement.
 
 ## Prepared local tag and assets
 
@@ -33,5 +31,6 @@ before then.
 - **Artifacts:** universal app ZIP, signed universal PKG, source ZIP, and
   `SHA256SUMS.txt` under the local `dist/MacUSBIP-0.1.32-alpha.1/` directory.
 
-The signed binaries are preparation artifacts. Their presence does not satisfy
-the HCI entitlement or notarization gates above.
+The signed binaries are preparation artifacts. Their signatures include the
+HCI entitlement; notarization and clean-machine verification remain release
+gates.

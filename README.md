@@ -2,7 +2,7 @@
 
 MacUSBIP is a native macOS app for discovering USB/IP servers on a local network and attaching remote USB devices to the Mac through Apple's `IOUSBHostControllerInterface`.
 
-> **Alpha status:** HID attachment (tested with a Logitech USB Optical Mouse) works on Macs covered by the Apple development provisioning profile. The public Developer ID build cannot include the required USB host-controller entitlement with the currently available profile. It is therefore not a generally functional USB attach release yet. Do not distribute the development profile: it is restricted to registered test Macs. Audio/isochronous devices and USB mass storage are out of scope and unverified.
+> **Alpha status:** HID attachment (tested with a Logitech USB Optical Mouse) has been demonstrated on two Macs. A Developer ID provisioning profile containing Apple's USB host-controller entitlement is now embedded in the signed universal build. That build has not yet been notarized or tested on a clean Mac, so the binary release remains a draft. Audio/isochronous devices and USB mass storage are out of scope and unverified.
 
 ## Features
 
@@ -16,7 +16,7 @@ MacUSBIP is a native macOS app for discovering USB/IP servers on a local network
 
 - macOS 14 or newer.
 - A USB/IP server on a trusted network (USB/IP itself does not encrypt or authenticate traffic).
-- For device attachment, an Apple-authorized provisioning profile containing `com.apple.developer.usb.host-controller-interface`. The development profile used for the HID smoke test is limited to registered Macs and must not be published.
+- For device attachment, an Apple-authorized Developer ID provisioning profile containing `com.apple.developer.usb.host-controller-interface`. The signed app embeds this distribution profile. Never publish the separate Development profile used for registered-device testing.
 - Administrator approval for the optional local sharing daemon. The daemon captures selected devices and runs the USB/IP listener as root.
 
 ## Build from source
@@ -50,9 +50,9 @@ The alpha's only hardware-backed compatibility claim is USB HID. The tested path
 
 Audio and other isochronous devices are not supported. USB mass storage is not supported: the current read-only flash-drive test did not complete enumeration. Other device classes are experimental and should be treated as unsupported until documented hardware tests pass.
 
-## Distribution signing limitation
+## Distribution signing status
 
-The working HID test used a development-signed app and a development profile tied to registered test devices. Apple treats the HCI entitlement as restricted; a Developer ID distribution build needs a matching Developer ID provisioning profile that authorizes it. The available profile is a development profile, so it cannot be embedded in a public release. The Developer ID app and installer can be signed/notarized, but without an authorized HCI entitlement macOS does not permit the public build to attach devices.
+The signed Developer ID build embeds a matching profile with `ProvisionsAllDevices` and the HCI entitlement. The app and installer have trusted Apple timestamps. Notarization and a clean-machine HID attach test are still pending, so do not treat the current draft binary as a finished public release.
 
 See [Alpha scope](docs/ALPHA.md), [architecture](docs/ARCHITECTURE.md), [security notes](docs/SECURITY.md), [hardware test record](docs/TESTED-HARDWARE.md), and [third-party notices](THIRD-PARTY-NOTICES.md).
 

@@ -15,20 +15,17 @@ This is a source-ready alpha build for macOS 14 and later, with universal
 
 ## Distribution status
 
-The app and installer in this local build are signed with Developer ID
-Application and Developer ID Installer certificates and trusted Apple
-timestamps. They have not been notarized. The app does not include Apple's
-restricted USB host-controller
-interface entitlement because the available profile only authorizes the
-development test Macs. As a result, this Developer ID build must not be
-advertised as able to attach HID devices on arbitrary Macs. The development
-profile is intentionally excluded from the app, source archive, and release
-assets.
+The app and installer are signed with Developer ID Application and Developer
+ID Installer certificates and trusted Apple timestamps. The app embeds the
+matching Developer ID profile with `ProvisionsAllDevices` and the restricted
+USB host-controller interface entitlement. The app signature and installer
+signature verify locally. They have not been notarized, and the HCI build has
+not yet passed a clean-machine attach test. The separate Development profile
+is excluded from the app, source archive, and release assets.
 
 The public source can be built and reviewed under the licenses in this
-repository. Do not install this binary expecting remote HID enumeration until
-Apple authorizes a distributable HCI entitlement and a clean-machine test
-passes.
+repository. Keep the binary release as a draft until notarization and a
+clean-machine HID attach test pass.
 
 ## Artifacts
 
