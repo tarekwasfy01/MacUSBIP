@@ -19,13 +19,12 @@ ready to be advertised as an attach-capable public alpha:
    is not generally authorized.
 2. The current Developer ID app and package have trusted timestamps but have
    not been notarized.
-3. This workspace's GitHub connection does not expose repository creation or
-   release-asset upload, and the checkout has no GitHub remote configured.
 
-Do not upload the restricted development profile or claim public HID attach
-support. Revisit this gate after Apple authorizes a distributable HCI
-entitlement, the distribution build passes a clean-machine HID test, and a
-GitHub API/CLI connection with repository and release permissions is available.
+The source repository can be public with this limitation stated clearly. Keep
+the binary release as a draft until Apple authorizes a distributable HCI
+entitlement and the distribution build passes a clean-machine HID test. Never
+upload the restricted development profile or claim public HID attach support
+before then.
 
 ## Prepared local tag and assets
 
@@ -34,5 +33,5 @@ GitHub API/CLI connection with repository and release permissions is available.
 - **Artifacts:** universal app ZIP, signed universal PKG, source ZIP, and
   `SHA256SUMS.txt` under the local `dist/MacUSBIP-0.1.32-alpha.1/` directory.
 
-The signed binaries are local preparation artifacts only. Their presence does
-not satisfy the HCI entitlement or notarization gates above.
+The signed binaries are preparation artifacts. Their presence does not satisfy
+the HCI entitlement or notarization gates above.
