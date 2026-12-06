@@ -101,6 +101,10 @@ func TestTransferSerializesPeriodicInterval(t *testing.T) {
 			done <- errors.New("periodic interval was not serialized")
 			return
 		}
+		if got := binary.BigEndian.Uint32(request[32:36]); got != 0 {
+			done <- errors.New("non-isochronous transfer serialized an isochronous packet count")
+			return
+		}
 		done <- replyTestPacket(peer, request, retSubmit, 0, []byte{7})
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -313,6 +317,64 @@ func TestUnlinkRejectsUnknownStatus(t *testing.T) {
 	}
 }
 
+func TestUnlinkStatusZeroKeepsCompletedSubmitPending(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	s := newSession(client, Device{Bus: 1, Number: 1})
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	transferCtx, cancelTransfer := context.WithCancel(ctx)
+	requestStarted := make(chan [48]byte, 1)
+	serverDone := make(chan error, 1)
+	go func() {
+		submit, err := readTestPacket(peer)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		requestStarted <- submit
+		unlink, err := readTestPacket(peer)
+		if err == nil {
+			// Linux USB/IP uses status 0 when UNLINK races after the original
+			// transfer completed. Deliver it first to exercise the exact ordering
+			// that previously made the client discard the target sequence.
+			err = replyTestPacket(peer, unlink, retUnlink, 0, nil)
+		}
+		if err == nil {
+			err = replyTestPacket(peer, submit, retSubmit, 0, []byte{0x5a})
+		}
+		serverDone <- err
+	}()
+	transferDone := make(chan error, 1)
+	go func() {
+		_, err := s.Transfer(transferCtx, 2, true, [8]byte{}, nil, 1)
+		transferDone <- err
+	}()
+	select {
+	case <-requestStarted:
+	case <-ctx.Done():
+		t.Fatal("transfer request was not received")
+	}
+	cancelTransfer()
+	if err := <-transferDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("transfer cancellation: %v", err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.done:
+		t.Fatalf("session failed after a valid RET_UNLINK/RET_SUBMIT race: %v", s.sessionError())
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for raced replies")
+	default:
+	}
+	if err := s.sessionError(); err != nil {
+		t.Fatalf("session unusable after raced replies: %v", err)
+	}
+}
+
 func TestUSBErrorDoesNotCloseSession(t *testing.T) {
 	client, peer := net.Pipe()
 	defer peer.Close()
@@ -346,6 +408,228 @@ func TestUSBErrorDoesNotCloseSession(t *testing.T) {
 		t.Fatalf("STALL closed session: %x %v", b, err)
 	}
 	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnumerationControlBusyIsPreservedForAttachReadiness(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	session := newSession(client, Device{Path: "/devices/usb1/1-1", BusID: "1-1", Bus: 1, Number: 1, Speed: SpeedFull, Vendor: 0x1234, Product: 0x5678})
+	defer session.Close()
+	report := DescriptorReport{
+		Device:                  session.Device,
+		DeviceDescriptor:        "120100020000000834127856000101020001",
+		ConfigurationDescriptor: "0902190001010080320904000001ff00000007058102400000",
+	}
+	bridge, err := NewDeviceBridge(session, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := make(chan error, 1)
+	go func() {
+		packet, readErr := readTestPacket(peer)
+		if readErr == nil && packet[41] != 6 {
+			readErr = errors.New("expected GET_DESCRIPTOR during enumeration")
+		}
+		if readErr == nil {
+			readErr = replyTestPacket(peer, packet, retSubmit, -16, nil)
+		}
+		serverDone <- readErr
+	}()
+	_, err = bridge.ControlDetailed(context.Background(), [8]byte{0x80, 6, 0, 1, 0, 0, 18, 0}, nil)
+	var transferError *USBTransferError
+	if !errors.As(err, &transferError) || transferError.Status != -16 {
+		t.Fatalf("expected original EBUSY status, got %v", err)
+	}
+	if bridge.Configured() {
+		t.Fatal("bridge became configured after failed request")
+	}
+	if !errors.As(bridge.ConfigurationError(), &transferError) || transferError.Status != -16 {
+		t.Fatalf("configuration diagnostic lost EBUSY: %v", bridge.ConfigurationError())
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPersistentInterruptInputDetection(t *testing.T) {
+	for _, test := range []struct {
+		name, config string
+		address      uint8
+		want         bool
+	}{
+		{name: "interrupt input", config: "0902190001010080320904000001ff0000000705810304000a", address: 0x81, want: true},
+		{name: "interrupt output", config: "0902190001010080320904000001ff0000000705010304000a", address: 0x01},
+		{name: "bulk input", config: "0902190001010080320904000001ff00000007058102400000", address: 0x81},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, peer := net.Pipe()
+			defer peer.Close()
+			session := newSession(client, Device{Path: "/devices/usb1/1-1", BusID: "1-1", Bus: 1, Number: 1, Speed: SpeedFull, Vendor: 0x1234, Product: 0x5678})
+			defer session.Close()
+			report := DescriptorReport{Device: session.Device, DeviceDescriptor: "120100020000000834127856000101020001", ConfigurationDescriptor: test.config}
+			bridge, err := NewDeviceBridge(session, report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bridge.IsPersistentInterruptInput(test.address); got != test.want {
+				t.Fatalf("IsPersistentInterruptInput(0x%02x) = %t, want %t", test.address, got, test.want)
+			}
+		})
+	}
+}
+
+func TestPendingInterruptInputDoesNotBlockControlTransfers(t *testing.T) {
+	client, peer := net.Pipe()
+	device := Device{Path: "/devices/usb1/1-1", BusID: "1-1", Bus: 1, Number: 1, Speed: SpeedFull, Vendor: 0x1234, Product: 0x5678}
+	session := newSession(client, device)
+	report := DescriptorReport{
+		Device:                  device,
+		DeviceDescriptor:        "120100020000000834127856000101020001",
+		ConfigurationDescriptor: "0902190001010080320904000001ff0000000705810304000a",
+	}
+	bridge, err := NewDeviceBridge(session, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interruptSeen := make(chan struct{})
+	serverDone := make(chan error, 1)
+	go func() {
+		packet, readErr := readTestPacket(peer)
+		if readErr == nil {
+			readErr = replyTestPacket(peer, packet, retSubmit, 0, nil)
+		}
+		if readErr == nil {
+			_, readErr = readTestPacket(peer) // Keep the interrupt-IN URB pending.
+		}
+		if readErr == nil {
+			close(interruptSeen)
+			packet, readErr = readTestPacket(peer)
+		}
+		if readErr == nil {
+			readErr = replyTestPacket(peer, packet, retSubmit, 0, []byte{1})
+		}
+		serverDone <- readErr
+	}()
+	if _, err := bridge.ControlDetailed(context.Background(), [8]byte{0, 9, 1, 0, 0, 0, 0, 0}, nil); err != nil {
+		t.Fatalf("SET_CONFIGURATION failed: %v", err)
+	}
+	interruptDone := make(chan error, 1)
+	go func() {
+		_, transferErr := bridge.TransferDetailed(context.Background(), 0x81, nil, 4)
+		interruptDone <- transferErr
+	}()
+	select {
+	case <-interruptSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("interrupt-IN request did not reach the server")
+	}
+	controlDone := make(chan error, 1)
+	go func() {
+		_, controlErr := bridge.ControlDetailed(context.Background(), [8]byte{0x80, 8, 0, 0, 0, 0, 1, 0}, nil)
+		controlDone <- controlErr
+	}()
+	select {
+	case err := <-controlDone:
+		if err != nil {
+			t.Fatalf("GET_CONFIGURATION failed while interrupt-IN was pending: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending interrupt-IN request blocked an EP0 control transfer")
+	}
+	_ = session.Close()
+	_ = peer.Close()
+	if err := <-serverDone; err != nil && !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("fake USB/IP peer: %v", err)
+	}
+	if err := <-interruptDone; !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("pending interrupt-IN transfer ended with %v, want closed session", err)
+	}
+}
+
+func TestCancelledSetConfigurationCanBeRetriedDuringEnumeration(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	session := newSession(client, Device{Path: "/devices/usb1/1-1", BusID: "1-1", Bus: 1, Number: 1, Speed: SpeedFull, Vendor: 0x1234, Product: 0x5678})
+	defer session.Close()
+	report := DescriptorReport{
+		Device:                  session.Device,
+		DeviceDescriptor:        "120100020000000834127856000100000001",
+		ConfigurationDescriptor: "0902190001010080320904000001ff00000007058102400000",
+	}
+	bridge, err := NewDeviceBridge(session, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serverDone := make(chan error, 1)
+	cancellationAcknowledged := make(chan struct{})
+	go func() {
+		packet, readErr := readTestPacket(peer)
+		if readErr == nil && (binary.BigEndian.Uint32(packet[:4]) != cmdSubmit || packet[41] != 9) {
+			readErr = errors.New("expected SET_CONFIGURATION submit")
+		}
+		if readErr != nil {
+			serverDone <- readErr
+			return
+		}
+		// macOS pauses EP0 while enumeration is in flight. Cancel this USB/IP
+		// request and acknowledge UNLINK as a Linux peer does for a canceled URB.
+		cancel()
+		unlink, readErr := readTestPacket(peer)
+		if readErr == nil && binary.BigEndian.Uint32(unlink[:4]) != cmdUnlink {
+			readErr = errors.New("expected UNLINK after canceled SET_CONFIGURATION")
+		}
+		if readErr == nil {
+			var reply [48]byte
+			binary.BigEndian.PutUint32(reply[:4], retUnlink)
+			copy(reply[4:8], unlink[4:8])
+			binary.BigEndian.PutUint32(reply[20:24], ^uint32(103))
+			_, readErr = peer.Write(reply[:])
+			if readErr == nil {
+				close(cancellationAcknowledged)
+			}
+		}
+		if readErr != nil {
+			serverDone <- readErr
+			return
+		}
+		retry, readErr := readTestPacket(peer)
+		if readErr == nil && (binary.BigEndian.Uint32(retry[:4]) != cmdSubmit || retry[41] != 9) {
+			readErr = errors.New("expected retried SET_CONFIGURATION submit")
+		}
+		if readErr == nil {
+			readErr = replyTestPacket(peer, retry, retSubmit, 0, nil)
+		}
+		serverDone <- readErr
+	}()
+	setup := [8]byte{0x00, 9, 1, 0, 0, 0, 0, 0}
+	_, err = bridge.ControlDetailed(ctx, setup, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected transient EP0 cancellation, got %v", err)
+	}
+	if got := bridge.ConfigurationError(); got != nil {
+		t.Fatalf("transient EP0 cancellation was latched as permanent: %v", got)
+	}
+	if bridge.Configured() {
+		t.Fatal("bridge became configured after canceled request")
+	}
+	select {
+	case <-cancellationAcknowledged:
+	case serverErr := <-serverDone:
+		t.Fatalf("fake peer failed before acknowledging cancellation: %v", serverErr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("fake peer did not acknowledge cancellation")
+	}
+	if _, err = bridge.ControlDetailed(context.Background(), setup, nil); err != nil {
+		t.Fatalf("SET_CONFIGURATION retry failed: %v", err)
+	}
+	if !bridge.Configured() {
+		t.Fatal("successful SET_CONFIGURATION retry did not configure bridge")
+	}
+	if err := <-serverDone; err != nil {
 		t.Fatal(err)
 	}
 }

@@ -9,11 +9,17 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
 
 const maxPending = 256
+
+// USB/IP servers may wait up to 60 seconds for an individual device request.
+// Keep the client deadline slightly longer so it can consume that timeout reply
+// instead of canceling the URB and tearing down a healthy import session first.
+const transferDeadline = 65 * time.Second
 
 var ErrSessionClosed = errors.New("USB/IP session closed")
 
@@ -153,9 +159,18 @@ func (s *Session) TransferDetailedWithInterval(ctx context.Context, endpoint uin
 	if endpoint > 15 || length > maxTransfer || (!in && uint32(len(out)) != length) || (in && len(out) != 0) {
 		return TransferCompletion{}, fmt.Errorf("invalid transfer")
 	}
-	// Bound calls even when the caller supplies no deadline.
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	// An interrupt-IN URB is a standing poll: an idle HID device may not return
+	// data until the user moves or presses a button. It must remain pending until
+	// the host controller cancels it. Other requests retain a bounded default.
+	if in && interval != 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, transferDeadline)
+		defer cancel()
+	}
 	if err := ctx.Err(); err != nil {
 		return TransferCompletion{}, err
 	}
@@ -168,15 +183,25 @@ func (s *Session) TransferDetailedWithInterval(ctx context.Context, endpoint uin
 	if err != nil {
 		return TransferCompletion{}, err
 	}
-	packet := (submitPacket{Header: basicHeader{cmdSubmit, seq, s.Device.Bus<<16 | s.Device.Number, direction, endpoint}, Length: length, Packets: 0xffffffff, Interval: interval, Setup: setup}).encode()
+	started := time.Now()
+	if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
+		fmt.Fprintf(os.Stderr, "USBIP_TRANSFER_BEGIN busID=%s seq=%d endpoint=0x%02x direction=%s length=%d interval=%d setup=% x\n",
+			s.Device.BusID, seq, endpoint, transferDirection(in), length, interval, setup)
+	}
+	// number_of_packets is used only for isochronous transfers. A sentinel such
+	// as 0xffffffff is not valid here: stream framers and USB/IP peers interpret
+	// it as an actual isochronous descriptor count and may reject the request.
+	packet := (submitPacket{Header: basicHeader{cmdSubmit, seq, s.Device.Bus<<16 | s.Device.Number, direction, endpoint}, Length: length, Packets: 0, Interval: interval, Setup: setup}).encode()
 	if err = s.write(ctx, packet[:], out); err != nil {
 		s.mu.Lock()
 		delete(s.pending, seq)
 		s.mu.Unlock()
+		traceTransferResult(s.Device.BusID, seq, endpoint, in, 0, err, time.Since(started))
 		return TransferCompletion{}, err
 	}
 	select {
 	case result := <-p.result:
+		traceTransferResult(s.Device.BusID, seq, endpoint, in, result.completion.ActualLength, result.err, time.Since(started))
 		return result.completion, result.err
 	case <-ctx.Done():
 		// Reader may already have completed it; prefer that completion if available.
@@ -186,8 +211,28 @@ func (s *Session) TransferDetailedWithInterval(ctx context.Context, endpoint uin
 		default:
 		}
 		go s.cancelTransfer(seq, p, endpoint, direction)
+		traceTransferResult(s.Device.BusID, seq, endpoint, in, 0, ctx.Err(), time.Since(started))
 		return TransferCompletion{}, ctx.Err()
 	}
+}
+
+func transferDirection(in bool) string {
+	if in {
+		return "IN"
+	}
+	return "OUT"
+}
+
+func traceTransferResult(busID string, seq, endpoint uint32, in bool, actual uint32, err error, elapsed time.Duration) {
+	if os.Getenv("VCOM_USBIP_TRACE_CI") == "" {
+		return
+	}
+	status := "success"
+	if err != nil {
+		status = err.Error()
+	}
+	fmt.Fprintf(os.Stderr, "USBIP_TRANSFER_END busID=%s seq=%d endpoint=0x%02x direction=%s actual=%d elapsed=%s result=%s\n",
+		busID, seq, endpoint, transferDirection(in), actual, elapsed.Round(time.Millisecond), status)
 }
 
 // IsochronousTransferDetailed sends one USB/IP isochronous URB. Packet offsets
@@ -339,10 +384,12 @@ func (s *Session) readLoop() {
 			}
 			s.mu.Lock()
 			delete(s.pending, h.Sequence)
-			// Linux reports -ECONNRESET for a successfully canceled URB. Also accept
-			// zero, used by some userspace implementations. Negative ENOENT means the
-			// original completion won the race and must still be consumed.
-			if status == -104 || status == 0 {
+			// USB/IP specifies -ECONNRESET when the URB was canceled. Status 0
+			// means the original RET_SUBMIT already completed; the corresponding
+			// reply may still be in the stream after RET_UNLINK, so keep its pending
+			// entry and consume it normally. Treating 0 as cancellation loses that
+			// sequence and turns the valid late RET_SUBMIT into "unknown sequence".
+			if status == -104 {
 				delete(s.pending, p.target)
 			}
 			s.mu.Unlock()

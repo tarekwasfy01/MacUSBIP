@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GO="${GO:-$ROOT/tools/go1.27.4/bin/go}"
+if [[ ! -x "$GO" ]]; then GO="$(command -v go || true)"; fi
+if [[ -z "$GO" || ! -x "$GO" ]]; then echo "Go is required; set GO=/path/to/go." >&2; exit 2; fi
+BASE="$ROOT/build/UniversalSlices"
+OUT="$ROOT/build/USBIP Client Universal.app"
+OUT="${UNIVERSAL_OUT:-$OUT}"
+TEMP="${OUT%.app}.building.app"
+rm -rf "$BASE" "$TEMP"
+mkdir -p "$BASE"
+for ARCH in x86_64 arm64; do
+  echo "Building $ARCH..."
+  BUILD_ARCH="$ARCH" GO="$GO" SIGN_IDENTITY= SIGN_PROFILE= SIGN_KEYCHAIN= "$ROOT/scripts/build.sh"
+  ditto "$ROOT/build/USBIP Client.app" "$BASE/$ARCH.app"
+done
+ditto "$BASE/arm64.app" "$TEMP"
+for RELATIVE in \
+  Contents/MacOS/USBIPMac \
+  Contents/Library/Helpers/USBIPMacServer \
+  Contents/Frameworks/libUSBIPMac.dylib \
+  Contents/Frameworks/libCommon.dylib \
+  Contents/Frameworks/libUSBIPDCore.dylib; do
+  lipo -create "$BASE/x86_64.app/$RELATIVE" "$BASE/arm64.app/$RELATIVE" \
+    -output "$TEMP/$RELATIVE"
+  lipo "$TEMP/$RELATIVE" -verify_arch x86_64 arm64
+done
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+  SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+  if [[ "${SIGN_TIMESTAMP:-yes}" == "none" ]]; then SIGN_ARGS+=(--timestamp=none); else SIGN_ARGS+=(--timestamp); fi
+  if [[ -n "${SIGN_KEYCHAIN:-}" ]]; then SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN"); fi
+  if [[ -n "${SIGN_PROFILE:-}" ]]; then
+    if [[ ! -f "$SIGN_PROFILE" ]]; then echo "SIGN_PROFILE does not exist: $SIGN_PROFILE" >&2; exit 2; fi
+    cp "$SIGN_PROFILE" "$TEMP/Contents/embedded.provisionprofile"
+  fi
+  for RELATIVE in Contents/Library/Helpers/USBIPMacServer Contents/Frameworks/libCommon.dylib Contents/Frameworks/libUSBIPDCore.dylib Contents/Frameworks/libUSBIPMac.dylib; do
+    if [[ -n "${SIGN_PROFILE:-}" ]]; then
+      codesign "${SIGN_ARGS[@]}" --options runtime "$TEMP/$RELATIVE"
+    else
+      codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP/$RELATIVE"
+    fi
+  done
+  if [[ -n "${SIGN_PROFILE:-}" ]]; then
+    codesign "${SIGN_ARGS[@]}" --options runtime --generate-entitlement-der --entitlements "$ROOT/Package/mac/USBHostController.entitlements" "$TEMP"
+  else
+    codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP"
+  fi
+  codesign --verify --deep --strict --all-architectures "$TEMP"
+fi
+rm -rf "$OUT"
+mv "$TEMP" "$OUT"
+echo "Built universal app: $OUT"

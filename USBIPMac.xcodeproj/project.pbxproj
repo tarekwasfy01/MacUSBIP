@@ -1,0 +1,82 @@
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000001 /* USBIPMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* USBIPMacApp.swift */; };
+		A10000000000000000000002 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* SwiftUI.framework */; };
+		A10000000000000000000003 /* AppKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* AppKit.framework */; };
+		A10000000000000000000004 /* libUSBIPMac.dylib in Embed Libraries */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* libUSBIPMac.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A10000000000000000000005 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005 /* AppIcon.icns */; };
+		A10000000000000000000007 /* libCommon.dylib in Embed Libraries */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* libCommon.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A10000000000000000000008 /* libUSBIPDCore.dylib in Embed Libraries */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* libUSBIPDCore.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A30000000000000000000001 /* Embed Libraries */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = (A10000000000000000000004 /* libUSBIPMac.dylib in Embed Libraries */, A10000000000000000000007 /* libCommon.dylib in Embed Libraries */, A10000000000000000000008 /* libUSBIPDCore.dylib in Embed Libraries */, ); name = "Embed Libraries"; runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000001 /* USBIPMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/USBIPMacApp.swift; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000002 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		A20000000000000000000003 /* AppKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppKit.framework; path = System/Library/Frameworks/AppKit.framework; sourceTree = SDKROOT; };
+		A20000000000000000000004 /* libUSBIPMac.dylib */ = {isa = PBXFileReference; lastKnownFileType = Mach-O.dylib; path = build/libUSBIPMac.dylib; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000005 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = build/AppIcon.icns; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Package/mac/Info.plist; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000007 /* USBHostController.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Package/mac/USBHostController.entitlements; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000008 /* USBIPMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = USBIPMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000009 /* libCommon.dylib */ = {isa = PBXFileReference; lastKnownFileType = Mach-O.dylib; path = build/USBIPServerLibraries/libCommon.dylib; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000010 /* libUSBIPDCore.dylib */ = {isa = PBXFileReference; lastKnownFileType = Mach-O.dylib; path = build/USBIPServerLibraries/libUSBIPDCore.dylib; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A30000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000002 /* SwiftUI.framework in Frameworks */, A10000000000000000000003 /* AppKit.framework in Frameworks */, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A40000000000000000000001 = {isa = PBXGroup; children = (A40000000000000000000002 /* App */, A40000000000000000000003 /* Package */, A40000000000000000000004 /* Build Artifacts */, A40000000000000000000005 /* Frameworks */, A40000000000000000000006 /* Products */, ); sourceTree = "<group>"; };
+		A40000000000000000000002 /* App */ = {isa = PBXGroup; children = (A20000000000000000000001 /* USBIPMacApp.swift */, ); path = App; sourceTree = SOURCE_ROOT; };
+		A40000000000000000000003 /* Package */ = {isa = PBXGroup; children = (A20000000000000000000006 /* Info.plist */, A20000000000000000000007 /* USBHostController.entitlements */, ); path = Package/mac; sourceTree = SOURCE_ROOT; };
+		A40000000000000000000004 /* Build Artifacts */ = {isa = PBXGroup; children = (A20000000000000000000004 /* libUSBIPMac.dylib */, A20000000000000000000005 /* AppIcon.icns */, ); name = "Build Artifacts"; sourceTree = "<group>"; };
+		A40000000000000000000005 /* Frameworks */ = {isa = PBXGroup; children = (A20000000000000000000002 /* SwiftUI.framework */, A20000000000000000000003 /* AppKit.framework */, ); name = Frameworks; sourceTree = "<group>"; };
+		A40000000000000000000006 /* Products */ = {isa = PBXGroup; children = (A20000000000000000000008 /* USBIPMac.app */, ); name = Products; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A50000000000000000000001 /* USBIPMac */ = {isa = PBXNativeTarget; buildConfigurationList = A60000000000000000000002 /* Build configuration list for PBXNativeTarget "USBIPMac" */; buildPhases = (A30000000000000000000006 /* Build Server Core */, A30000000000000000000003 /* Sources */, A30000000000000000000002 /* Frameworks */, A30000000000000000000001 /* Embed Libraries */, A30000000000000000000004 /* Resources */, A30000000000000000000005 /* Fix Engine Runpath */, ); buildRules = (); dependencies = (); name = USBIPMac; productName = USBIPMac; productReference = A20000000000000000000008 /* USBIPMac.app */; productType = "com.apple.product-type.application"; };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A50000000000000000000002 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2650; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 26.5; }; }; }; buildConfigurationList = A60000000000000000000001 /* Build configuration list for PBXProject "USBIPMac" */; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = A40000000000000000000001; productRefGroup = A40000000000000000000006 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001 /* USBIPMac */, ); };
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A30000000000000000000003 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* USBIPMacApp.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A30000000000000000000004 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000005 /* AppIcon.icns in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A30000000000000000000005 /* Fix Engine Runpath */ = {isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "set -e\ninstall_name_tool -change libUSBIPMac.dylib @rpath/libUSBIPMac.dylib \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\"\n"; };
+		A30000000000000000000006 /* Build Server Core */ = {isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/bash; shellScript = "\"$SRCROOT/scripts/build-server-core.sh\"\n"; };
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A60000000000000000000003 /* Debug project settings */ = {isa = XCBuildConfiguration; buildSettings = {MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; }; name = Debug; };
+		A60000000000000000000004 /* Release project settings */ = {isa = XCBuildConfiguration; buildSettings = {MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; }; name = Release; };
+		A60000000000000000000005 /* Debug target settings */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_ENTITLEMENTS = Package/mac/USBHostController.entitlements; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = 9NND3237CS; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Package/mac/Info.plist; LD_RUNPATH_SEARCH_PATHS = ("@executable_path/../Frameworks", ); LIBRARY_SEARCH_PATHS = ("$(SRCROOT)/build", "$(SRCROOT)/build/USBIPServerLibraries", ); SWIFT_INCLUDE_PATHS = ("$(SRCROOT)/build/USBIPServerModules", ); MACOSX_DEPLOYMENT_TARGET = 14.0; OTHER_LDFLAGS = ("-lUSBIPMac", "-lUSBIPDCore", "-lCommon", ); PRODUCT_BUNDLE_IDENTIFIER = com.tarekwqasfy.usbip; PRODUCT_NAME = USBIPMac; SDKROOT = macosx; SWIFT_VERSION = 5.0; }; name = Debug; };
+		A60000000000000000000006 /* Release target settings */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_ENTITLEMENTS = Package/mac/USBHostController.entitlements; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = 9NND3237CS; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Package/mac/Info.plist; LD_RUNPATH_SEARCH_PATHS = ("@executable_path/../Frameworks", ); LIBRARY_SEARCH_PATHS = ("$(SRCROOT)/build", "$(SRCROOT)/build/USBIPServerLibraries", ); SWIFT_INCLUDE_PATHS = ("$(SRCROOT)/build/USBIPServerModules", ); MACOSX_DEPLOYMENT_TARGET = 14.0; OTHER_LDFLAGS = ("-lUSBIPMac", "-lUSBIPDCore", "-lCommon", ); PRODUCT_BUNDLE_IDENTIFIER = com.tarekwqasfy.usbip; PRODUCT_NAME = USBIPMac; SDKROOT = macosx; SWIFT_VERSION = 5.0; }; name = Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A60000000000000000000001 /* Build configuration list for PBXProject "USBIPMac" */ = {isa = XCConfigurationList; buildConfigurations = (A60000000000000000000003 /* Debug project settings */, A60000000000000000000004 /* Release project settings */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A60000000000000000000002 /* Build configuration list for PBXNativeTarget "USBIPMac" */ = {isa = XCConfigurationList; buildConfigurations = (A60000000000000000000005 /* Debug target settings */, A60000000000000000000006 /* Release target settings */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+
+	};
+	rootObject = A50000000000000000000002 /* Project object */;
+}

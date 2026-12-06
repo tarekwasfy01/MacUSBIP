@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"runtime/cgo"
 	"sync"
 	"time"
@@ -72,6 +73,7 @@ type runtimeState struct {
 	rootPort         uint8
 	bridge           *usbipclient.DeviceBridge
 	configured       func() bool
+	readinessError   func() error
 	workers          map[uint8]nativeRuntimeWorker
 	generations      map[uint8]uint64
 	retired          []nativeRuntimeWorker
@@ -90,6 +92,7 @@ type runtimeState struct {
 	endpointChanged  chan struct{}
 	requiredEndpoint []uint8
 	createdEndpoint  map[uint8]bool
+	activeEndpoint   map[uint8]bool
 	endpointSettle   time.Duration
 }
 
@@ -189,6 +192,20 @@ func (s *runtimeState) endpointReady(endpoint uint8, generation uint64) {
 		resume.Resume()
 	}
 	worker.Doorbell()
+	// EndpointCreate only means the controller accepted a descriptor. A data
+	// endpoint becomes useful after macOS activates its transfer queue and the
+	// USB/IP worker is running. Use that stronger milestone for Attach readiness.
+	if endpoint != 0 {
+		s.mu.Lock()
+		if !s.closed && !s.stopped && s.generations[endpoint] == generation && s.workers[endpoint] == worker {
+			s.activeEndpoint[endpoint] = true
+		}
+		s.mu.Unlock()
+		select {
+		case s.endpointChanged <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *runtimeState) endpointCommand(endpoint uint8, generation uint64, control, data0 uint32, data1 uint64) bool {
@@ -214,7 +231,13 @@ func (s *runtimeState) endpointCommand(endpoint uint8, generation uint64, contro
 	var previousPause <-chan struct{}
 	releasePauseTail := func() {}
 	if typeCode == uint32(C.VCOM_ENDPOINT_PAUSE_COMMAND) {
+		// A paused endpoint no longer proves that macOS has an active data path.
+		delete(s.activeEndpoint, endpoint)
 		previousPause, releasePauseTail = s.pauseResponses.enqueue(endpoint)
+	}
+	if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
+		fmt.Fprintf(os.Stderr, "VCOM_ENDPOINT_COMMAND_ACCEPT endpoint=0x%02x type=%d generation=%d pending=%d queued_after_pause=%t\n",
+			endpoint, typeCode, generation, s.pendingCommands[endpoint], previousPause != nil)
 	}
 	s.pending++
 	s.pendingCommands[endpoint]++
@@ -222,6 +245,9 @@ func (s *runtimeState) endpointCommand(endpoint uint8, generation uint64, contro
 
 	finish := func(destroy bool) {
 		go func() {
+			if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
+				fmt.Fprintf(os.Stderr, "VCOM_ENDPOINT_COMMAND_WAIT endpoint=0x%02x type=%d destroy=%t\n", endpoint, typeCode, destroy)
+			}
 			if destroy {
 				worker.Close()
 				<-worker.Done()
@@ -232,6 +258,9 @@ func (s *runtimeState) endpointCommand(endpoint uint8, generation uint64, contro
 				<-worker.Pause()
 			} else {
 				<-worker.Pause()
+			}
+			if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
+				fmt.Fprintf(os.Stderr, "VCOM_ENDPOINT_COMMAND_QUIESCED endpoint=0x%02x type=%d\n", endpoint, typeCode)
 			}
 			queued := s.queueTask(func() {
 				defer s.endPending(endpoint)
@@ -244,6 +273,9 @@ func (s *runtimeState) endpointCommand(endpoint uint8, generation uint64, contro
 				}
 				result := C.vcom_host_runtime_respond_endpoint_command(native, C.uint8_t(s.rootPort), C.uint8_t(endpoint), C.uint64_t(generation),
 					C.uint32_t(control), C.uint32_t(data0), C.uint64_t(data1))
+				if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
+					fmt.Fprintf(os.Stderr, "VCOM_ENDPOINT_COMMAND_RESPONSE endpoint=0x%02x type=%d result=%d\n", endpoint, typeCode, int(result))
+				}
 				if result != 0 {
 					if !destroy {
 						worker.Resume()
@@ -461,6 +493,7 @@ func goVCOMNativeEvent(handle C.uintptr_t, event C.uint32_t, detail C.uint32_t) 
 			state.createdEndpoint[item.Endpoint] = true
 		} else {
 			delete(state.createdEndpoint, item.Endpoint)
+			delete(state.activeEndpoint, item.Endpoint)
 		}
 		state.mu.Unlock()
 		select {
@@ -527,6 +560,11 @@ func (r *Runtime) WaitForDeviceReady(ctx context.Context) error {
 	configured := time.NewTicker(10 * time.Millisecond)
 	defer configured.Stop()
 	for !r.state.configured() {
+		if r.state.readinessError != nil {
+			if err := r.state.readinessError(); err != nil {
+				return fmt.Errorf("device configuration failed: %w", err)
+			}
+		}
 		select {
 		case <-configured.C:
 		case <-ctx.Done():
@@ -540,7 +578,7 @@ func (r *Runtime) WaitForDeviceReady(ctx context.Context) error {
 		r.state.mu.Lock()
 		ready := false
 		for _, endpoint := range r.state.requiredEndpoint {
-			if endpoint != 0 && r.state.createdEndpoint[endpoint] {
+			if endpoint != 0 && r.state.activeEndpoint[endpoint] {
 				ready = true
 				break
 			}
@@ -579,6 +617,33 @@ func (r *Runtime) WaitForDeviceReady(ctx context.Context) error {
 	}
 }
 
+// waitForImportedDevicesReady keeps Attach transactional: if any imported device
+// fails enumeration, the caller tears down the whole shared controller/session set.
+func waitForImportedDevicesReady(ctx context.Context, runtimes []*Runtime, busIDs []string, rollback func() error) error {
+	if len(runtimes) != len(busIDs) || len(runtimes) == 0 {
+		return fmt.Errorf("invalid imported device readiness set")
+	}
+	ready := make(chan error, len(runtimes))
+	for index, runtime := range runtimes {
+		go func(index int, runtime *Runtime) {
+			err := runtime.WaitForDeviceReady(ctx)
+			if err != nil {
+				err = fmt.Errorf("%s: %w", busIDs[index], err)
+			}
+			ready <- err
+		}(index, runtime)
+	}
+	for range runtimes {
+		if err := <-ready; err != nil {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return fmt.Errorf("USB/IP attach did not complete enumeration: %w (rollback failed: %v)", err, rollbackErr)
+			}
+			return fmt.Errorf("USB/IP attach did not complete enumeration: %w", err)
+		}
+	}
+	return nil
+}
+
 func StartImportedDevice(ctx context.Context, server, busID string) (*Runtime, usbipclient.DescriptorReport, error) {
 	runtimes, reports, err := StartImportedDevices(ctx, server, []string{busID})
 	if err != nil {
@@ -608,13 +673,13 @@ func StartImportedDevices(ctx context.Context, server string, busIDs []string) (
 		session, err := usbipclient.Import(ctx, server, busID)
 		if err != nil {
 			cleanupPrepared()
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("device %s on %s: USB/IP import: %w", busID, server, err)
 		}
 		report, err := session.Inspect(ctx)
 		if err != nil {
 			_ = session.Close()
 			cleanupPrepared()
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("device %s on %s: remote USB descriptor read: %w", busID, server, err)
 		}
 		plan, err := report.Plan()
 		if err != nil {
@@ -644,8 +709,9 @@ func StartImportedDevices(ctx context.Context, server string, busIDs []string) (
 		state := &runtimeState{bridge: bridge, rootPort: rootPort, workers: make(map[uint8]nativeRuntimeWorker),
 			generations: make(map[uint8]uint64), pendingCommands: make(map[uint8]uint32),
 			events: make(chan RuntimeEvent, 64), endpointChanged: make(chan struct{}, 1),
-			createdEndpoint: make(map[uint8]bool)}
+			createdEndpoint: make(map[uint8]bool), activeEndpoint: make(map[uint8]bool)}
 		state.configured = bridge.Configured
+		state.readinessError = bridge.ConfigurationError
 		for _, endpoint := range plan.Endpoints {
 			if endpoint.AlternateSetting == 0 {
 				state.requiredEndpoint = append(state.requiredEndpoint, endpoint.Address)
@@ -720,6 +786,17 @@ func StartImportedDevices(ctx context.Context, server string, busIDs []string) (
 	if C.vcom_host_runtime_connect_ports(native, &ports[0], C.size_t(len(ports))) != 0 {
 		_ = owner.close()
 		return nil, nil, fmt.Errorf("could not connect all native root ports")
+	}
+	// Connecting the synthetic root ports only starts macOS enumeration; it does
+	// not mean Attach succeeded. Wait until each device completed SET_CONFIGURATION
+	// and macOS created one of its advertised data endpoints. Otherwise callers can
+	// report a false success while the first USB/IP transfer is still failing.
+	readyBusIDs := make([]string, len(prepared))
+	for index, item := range prepared {
+		readyBusIDs[index] = item.busID
+	}
+	if err := waitForImportedDevicesReady(ctx, runtimes, readyBusIDs, owner.close); err != nil {
+		return nil, nil, err
 	}
 	reports := make([]usbipclient.DescriptorReport, len(prepared))
 	for index, item := range prepared {
@@ -796,6 +873,41 @@ func (o *runtimeOwner) close() error {
 	o.native = nil
 	o.mu.Unlock()
 
+	// Detach each synthetic USB device from the controller before shutting the
+	// controller down. Destroying a still-connected root port makes macOS reject
+	// the queued teardown commands and can leave Detach blocked inside native
+	// worker shutdown. Let the controller deliver its device-destroyed callback
+	// while the per-device callbacks are still active.
+	if native != nil {
+		for _, runtime := range runtimes {
+			if result := C.vcom_host_runtime_disconnect_port(native, C.uint8_t(runtime.state.rootPort)); result != 0 {
+				fmt.Fprintf(os.Stderr, "USBIP_DETACH_PORT_ERROR port=%d result=%d\n", runtime.state.rootPort, int(result))
+			}
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for _, runtime := range runtimes {
+			for time.Now().Before(deadline) {
+				remaining := time.Until(deadline)
+				if remaining <= 0 {
+					break
+				}
+				timer := time.NewTimer(remaining)
+				select {
+				case event := <-runtime.state.events:
+					timer.Stop()
+					if event.Type == "device-destroyed" {
+						fmt.Fprintf(os.Stderr, "USBIP_DETACH_DEVICE_REMOVED port=%d\n", runtime.state.rootPort)
+						goto nextRuntime
+					}
+				case <-timer.C:
+					goto nextRuntime
+				}
+			}
+		nextRuntime:
+		}
+	}
+	fmt.Fprintf(os.Stderr, "USBIP_DETACH_PORTS_QUIESCED\n")
+
 	workers := make([]nativeRuntimeWorker, 0)
 	for _, runtime := range runtimes {
 		runtime.mu.Lock()
@@ -813,9 +925,27 @@ func (o *runtimeOwner) close() error {
 	for _, worker := range workers {
 		worker.Close()
 	}
+	fmt.Fprintf(os.Stderr, "USBIP_DETACH_WORKERS_STOP_REQUESTED count=%d\n", len(workers))
+	// Close the USB/IP sockets before waiting for native workers to quiesce.
+	// Interrupt IN transfers may be waiting in the server and can otherwise keep
+	// a worker alive while a normal Detach is waiting for that worker to exit.
+	// Closing the sessions cancels every pending transfer and lets the server
+	// observe the peer disconnect immediately, releasing its captured USB device.
+	var firstErr error
+	for _, runtime := range runtimes {
+		if runtime.session != nil {
+			fmt.Fprintf(os.Stderr, "USBIP_DETACH_SESSION_CLOSE_BEGIN busID=%s\n", runtime.session.Device.BusID)
+			if err := runtime.session.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			runtime.session = nil
+			fmt.Fprintf(os.Stderr, "USBIP_DETACH_SESSION_CLOSE_END\n")
+		}
+	}
 	for _, worker := range workers {
 		<-worker.Done()
 	}
+	fmt.Fprintf(os.Stderr, "USBIP_DETACH_WORKERS_STOPPED\n")
 	for _, runtime := range runtimes {
 		state := runtime.state
 		state.mu.Lock()
@@ -824,18 +954,12 @@ func (o *runtimeOwner) close() error {
 		}
 		state.mu.Unlock()
 	}
+	fmt.Fprintf(os.Stderr, "USBIP_DETACH_PENDING_DRAINED\n")
 
-	var firstErr error
-	for _, runtime := range runtimes {
-		if runtime.session != nil {
-			if err := runtime.session.Close(); err != nil && firstErr == nil {
-				firstErr = err
-			}
-			runtime.session = nil
-		}
-	}
 	if native != nil {
+		fmt.Fprintf(os.Stderr, "USBIP_DETACH_NATIVE_STOP_BEGIN\n")
 		C.vcom_host_runtime_stop(native)
+		fmt.Fprintf(os.Stderr, "USBIP_DETACH_NATIVE_STOP_END\n")
 	}
 	for _, runtime := range runtimes {
 		state := runtime.state

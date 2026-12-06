@@ -138,6 +138,7 @@ func (w *NativeEndpointWorker) stop() {
 	}
 	w.queue.Invalidate()
 	if !w.busy {
+		w.finishPause()
 		close(w.done)
 	}
 }
@@ -220,7 +221,19 @@ func (w *NativeEndpointWorker) pump() {
 			memory.outbound[message.Data1] = append([]byte(nil), data...)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if policy, ok := w.bridge.(interface{ IsPersistentInterruptInput(uint8) bool }); ok &&
+		policy.IsPersistentInterruptInput(w.endpoint) {
+		// An idle HID endpoint legitimately has no report to return. Keep the
+		// USB/IP request pending until macOS pauses or detaches the endpoint.
+		ctx, cancel = context.WithCancel(context.Background())
+	} else {
+		// Match the USB/IP session's deadline. The server allows a USB request to
+		// run for up to 60 seconds; a shorter worker deadline would cancel an
+		// in-flight storage command before the server can return its result.
+		ctx, cancel = context.WithTimeout(context.Background(), 65*time.Second)
+	}
 	w.cancel = cancel
 	w.busy = true
 	go func() {
@@ -230,6 +243,7 @@ func (w *NativeEndpointWorker) pump() {
 			w.busy = false
 			w.cancel = nil
 			if w.closed {
+				w.finishPause()
 				close(w.done)
 				return
 			} // No late native writes or completions after invalidation.

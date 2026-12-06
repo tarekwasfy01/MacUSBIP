@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 	"usbip-mac/internal/usbipclient"
 )
@@ -45,6 +46,9 @@ func (w *NativeControlEndpointWorker) Doorbell()             { w.dispatch(w.pump
 func (w *NativeControlEndpointWorker) Pause() <-chan struct{} {
 	done := make(chan struct{})
 	w.dispatch(func() {
+		if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
+			fmt.Fprintf(os.Stderr, "VCOM_EP0_PAUSE_APPLIED busy=%t paused=%t cancellable=%t\n", w.busy, w.paused, w.cancel != nil)
+		}
 		if w.closed {
 			close(done)
 			return
@@ -88,6 +92,9 @@ func (w *NativeControlEndpointWorker) finishPausedCancellation(batch NativeQueue
 		w.finishPause()
 		return true
 	}
+	if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
+		fmt.Fprintln(os.Stderr, "VCOM_EP0_PAUSE_CANCELLED_TRANSFER")
+	}
 	w.finishPause()
 	return true
 }
@@ -101,6 +108,7 @@ func (w *NativeControlEndpointWorker) stop() {
 	}
 	w.queue.Invalidate()
 	if !w.busy {
+		w.finishPause()
 		close(w.done)
 	}
 }
@@ -158,6 +166,7 @@ func (w *NativeControlEndpointWorker) onSetup(batch NativeQueueBatch, m NativeMe
 				w.busy = false
 				w.cancel = nil
 				if w.closed {
+					w.finishPause()
 					close(w.done)
 					return
 				}
@@ -204,6 +213,7 @@ func (w *NativeControlEndpointWorker) onData(batch NativeQueueBatch, m NativeMes
 			w.busy = false
 			w.cancel = nil
 			if w.closed {
+				w.finishPause()
 				close(w.done)
 				return
 			}

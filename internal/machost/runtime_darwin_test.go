@@ -4,6 +4,8 @@ package machost
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,6 +90,7 @@ func TestRuntimeWaitForDeviceReadyWaitsForEndpointActivityToSettle(t *testing.T)
 		endpointChanged:  make(chan struct{}, 1),
 		requiredEndpoint: []uint8{0x83, 0x01, 0x82},
 		createdEndpoint:  map[uint8]bool{},
+		activeEndpoint:   map[uint8]bool{},
 		endpointSettle:   20 * time.Millisecond,
 		configured:       func() bool { return true },
 	}
@@ -102,6 +105,15 @@ func TestRuntimeWaitForDeviceReadyWaitsForEndpointActivityToSettle(t *testing.T)
 	}
 	state.mu.Lock()
 	state.createdEndpoint[0x83] = true
+	state.mu.Unlock()
+	state.endpointChanged <- struct{}{}
+	select {
+	case err := <-result:
+		t.Fatalf("returned before a data endpoint became active: %v", err)
+	case <-time.After(10 * time.Millisecond):
+	}
+	state.mu.Lock()
+	state.activeEndpoint[0x83] = true
 	state.mu.Unlock()
 	state.endpointChanged <- struct{}{}
 	select {
@@ -125,5 +137,61 @@ func TestRuntimeWaitForDeviceReadyHonorsContext(t *testing.T) {
 	cancel()
 	if err := runtime.WaitForDeviceReady(ctx); err != context.Canceled {
 		t.Fatalf("got %v, want context canceled", err)
+	}
+}
+
+func TestImportedDeviceReadinessFailureRollsBackOnce(t *testing.T) {
+	runtime := &Runtime{state: &runtimeState{deviceReady: make(chan struct{}), endpointChanged: make(chan struct{}, 1)}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rollbackCalls := 0
+	err := waitForImportedDevicesReady(ctx, []*Runtime{runtime}, []string{"20-1"}, func() error {
+		rollbackCalls++
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "20-1") {
+		t.Fatalf("expected bus-specific readiness error, got %v", err)
+	}
+	if rollbackCalls != 1 {
+		t.Fatalf("rollback called %d times, want exactly once", rollbackCalls)
+	}
+}
+
+func TestImportedDeviceReadinessSuccessSkipsRollback(t *testing.T) {
+	state := &runtimeState{deviceReady: make(chan struct{}), endpointChanged: make(chan struct{}, 1), configured: func() bool { return true }}
+	close(state.deviceReady)
+	runtime := &Runtime{state: state}
+	rollbackCalls := 0
+	err := waitForImportedDevicesReady(context.Background(), []*Runtime{runtime}, []string{"20-2"}, func() error {
+		rollbackCalls++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rollbackCalls != 0 {
+		t.Fatalf("rollback called %d times after successful readiness", rollbackCalls)
+	}
+}
+
+func TestImportedDeviceConfigurationErrorRollsBackImmediately(t *testing.T) {
+	state := &runtimeState{
+		deviceReady:     make(chan struct{}),
+		endpointChanged: make(chan struct{}, 1),
+		configured:      func() bool { return false },
+		readinessError:  func() error { return errors.New("USB transfer status -16") },
+	}
+	close(state.deviceReady)
+	runtime := &Runtime{state: state}
+	rollbackCalled := false
+	err := waitForImportedDevicesReady(context.Background(), []*Runtime{runtime}, []string{"20-1"}, func() error {
+		rollbackCalled = true
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "USB transfer status -16") {
+		t.Fatalf("expected original configuration failure, got %v", err)
+	}
+	if !rollbackCalled {
+		t.Fatal("configuration failure did not roll back attach")
 	}
 }

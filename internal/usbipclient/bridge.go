@@ -4,6 +4,7 @@ package usbipclient
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ type DeviceBridge struct {
 	plan       AttachmentPlan
 	mu         sync.RWMutex
 	configured bool
+	configErr  error
 	address    uint8
 	alternates map[uint8]uint8
 }
@@ -47,6 +49,14 @@ func (b *DeviceBridge) Configured() bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.configured
+}
+
+// ConfigurationError reports the most recent failed SET_CONFIGURATION, which
+// is the point at which Attach otherwise waits until its broad enumeration timeout.
+func (b *DeviceBridge) ConfigurationError() error {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.configErr
 }
 
 // Control forwards endpoint-zero setup packets. SET_ADDRESS belongs to the
@@ -102,12 +112,23 @@ func (b *DeviceBridge) ControlDetailed(ctx context.Context, setup [8]byte, data 
 		}
 	}
 	result, err := b.session.TransferDetailed(ctx, 0, in, setup, data, uint32(length))
+	if err != nil && !b.configured && !errors.Is(err, context.Canceled) {
+		// Any endpoint-zero failure during enumeration can strand the native
+		// controller before SET_CONFIGURATION. Preserve real USB/protocol failures
+		// for Attach readiness, but do not latch context cancellation: macOS can
+		// pause EP0 during enumeration, cancel the in-flight SET_CONFIGURATION,
+		// and retry the still-current HCI stage after the pause is acknowledged.
+		b.configErr = err
+	}
 	if err == nil {
 		if setConfig {
 			b.configured = value != 0
 			for interfaceNumber := range b.alternates {
 				b.alternates[interfaceNumber] = 0
 			}
+		}
+		if !b.configured {
+			b.configErr = nil
 		}
 		if setInterface {
 			b.alternates[uint8(index)] = uint8(value)
@@ -131,52 +152,81 @@ func (b *DeviceBridge) Transfer(ctx context.Context, address uint8, data []byte,
 
 func (b *DeviceBridge) TransferDetailed(ctx context.Context, address uint8, data []byte, length uint32) (TransferCompletion, error) {
 	b.mu.RLock()
-	defer b.mu.RUnlock()
 	if !b.configured {
+		b.mu.RUnlock()
 		if os.Getenv("VCOM_USBIP_TRACE_CI") != "" {
 			fmt.Fprintf(os.Stderr, "VCOM USB/IP transfer rejected: not configured endpoint=0x%02x\n", address)
 		}
 		return TransferCompletion{}, fmt.Errorf("device is not configured")
 	}
+	var selected *EndpointPlan
 	for _, ep := range b.plan.Endpoints {
 		if ep.Address != address || b.alternates[ep.Interface] != ep.AlternateSetting {
 			continue
 		}
 		in := address&0x80 != 0
 		if in && len(data) != 0 || !in && uint32(len(data)) != length {
+			b.mu.RUnlock()
 			return TransferCompletion{}, fmt.Errorf("endpoint payload does not match direction/length")
 		}
-		if ep.TransferType == "isochronous" {
-			return b.transferIsochronous(ctx, ep, address, data, length, 0)
-		}
-		if ep.TransferType == "interrupt" {
-			return b.session.TransferDetailedWithInterval(ctx, uint32(address&0xf), in, [8]byte{}, data, length, ep.USBIPInterval)
-		}
-		result, err := b.session.TransferDetailed(ctx, uint32(address&0xf), in, [8]byte{}, data, length)
-		return result, err
+		selected = &ep
+		break
 	}
-	return TransferCompletion{}, fmt.Errorf("endpoint 0x%02x is not in the active configuration", address)
+	b.mu.RUnlock()
+	if selected == nil {
+		return TransferCompletion{}, fmt.Errorf("endpoint 0x%02x is not in the active configuration", address)
+	}
+	// Do not hold the bridge state lock while waiting for USB/IP. Interrupt-IN
+	// requests can remain pending indefinitely while a HID device is idle; an
+	// EP0 control request must still be able to acquire the write lock.
+	in := address&0x80 != 0
+	if selected.TransferType == "isochronous" {
+		return b.transferIsochronous(ctx, *selected, address, data, length, 0)
+	}
+	if selected.TransferType == "interrupt" {
+		return b.session.TransferDetailedWithInterval(ctx, uint32(address&0xf), in, [8]byte{}, data, length, selected.USBIPInterval)
+	}
+	return b.session.TransferDetailed(ctx, uint32(address&0xf), in, [8]byte{}, data, length)
+}
+
+// IsPersistentInterruptInput reports whether an endpoint is an interrupt-IN
+// endpoint whose host-controller read is expected to remain pending until the
+// device produces data. HID devices commonly have no report to send while idle.
+func (b *DeviceBridge) IsPersistentInterruptInput(address uint8) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, ep := range b.plan.Endpoints {
+		if ep.Address == address && ep.TransferType == "interrupt" && address&0x80 != 0 &&
+			b.alternates[ep.Interface] == ep.AlternateSetting {
+			return true
+		}
+	}
+	return false
 }
 
 // TransferIsochronousDetailed forwards one native isochronous service
 // opportunity, preserving the frame number supplied by the host controller.
 func (b *DeviceBridge) TransferIsochronousDetailed(ctx context.Context, address uint8, data []byte, length, startFrame uint32) (TransferCompletion, error) {
 	b.mu.RLock()
-	defer b.mu.RUnlock()
 	if !b.configured {
+		b.mu.RUnlock()
 		return TransferCompletion{}, fmt.Errorf("device is not configured")
 	}
 	for _, ep := range b.plan.Endpoints {
 		if ep.Address == address && b.alternates[ep.Interface] == ep.AlternateSetting {
 			if ep.TransferType != "isochronous" {
+				b.mu.RUnlock()
 				return TransferCompletion{}, fmt.Errorf("endpoint is not isochronous")
 			}
 			if (address&0x80 != 0 && len(data) != 0) || (address&0x80 == 0 && uint32(len(data)) != length) {
+				b.mu.RUnlock()
 				return TransferCompletion{}, fmt.Errorf("endpoint payload does not match direction/length")
 			}
+			b.mu.RUnlock()
 			return b.transferIsochronous(ctx, ep, address, data, length, startFrame)
 		}
 	}
+	b.mu.RUnlock()
 	return TransferCompletion{}, fmt.Errorf("endpoint 0x%02x is not in the active configuration", address)
 }
 
