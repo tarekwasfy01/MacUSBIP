@@ -17,8 +17,8 @@ ready to be advertised as an attach-capable public alpha:
 1. The HID attach passed only with the Apple Development profile on registered
    test Macs. The Developer ID app has no HCI entitlement, so its attach path
    is not generally authorized.
-2. The current Developer ID app and package have not been notarized.
-   Their local signatures were also created without a trusted timestamp.
+2. The current Developer ID app and package have trusted timestamps but have
+   not been notarized.
 3. This workspace's GitHub connection does not expose repository creation or
    release-asset upload, and the checkout has no GitHub remote configured.
 
