@@ -18,6 +18,7 @@ ready to be advertised as an attach-capable public alpha:
    test Macs. The Developer ID app has no HCI entitlement, so its attach path
    is not generally authorized.
 2. The current Developer ID app and package have not been notarized.
+   Their local signatures were also created without a trusted timestamp.
 3. This workspace's GitHub connection does not expose repository creation or
    release-asset upload, and the checkout has no GitHub remote configured.
 

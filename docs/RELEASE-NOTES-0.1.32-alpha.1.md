@@ -16,8 +16,8 @@ This is a source-ready alpha build for macOS 14 and later, with universal
 ## Distribution status
 
 The app and installer in this local build are signed with Developer ID
-Application and Developer ID Installer certificates. They have not been
-notarized. The app does not include Apple's restricted USB host-controller
+Application and Developer ID Installer certificates. Their signatures have no
+trusted timestamp, and they have not been notarized. The app does not include Apple's restricted USB host-controller
 interface entitlement because the available profile only authorizes the
 development test Macs. As a result, this Developer ID build must not be
 advertised as able to attach HID devices on arbitrary Macs. The development
