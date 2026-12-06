@@ -18,8 +18,8 @@
 
 The original HID attach test was run with a Development signature and a Development provisioning profile on two registered Macs. A separate Developer ID provisioning profile has since been generated with `ProvisionsAllDevices` and `com.apple.developer.usb.host-controller-interface`, and is embedded in the locally signed universal build. Do not check either provisioning profile into source control.
 
-The Developer ID app and installer have trusted Apple timestamps and the app signature verifies locally. Notarization and HID attach on a clean Mac are still pending. Keep the binary release in draft until both are complete.
+The published installer is Developer ID signed and notarized. Its embedded app contains the matching all-devices Developer ID profile and HCI entitlement. HID attach on a clean Mac remains unverified.
 
 ## Release status
 
-The source can be published under the licenses in this repository. A public binary release must state its HCI entitlement status and must not include the Development profile. Do not describe the alpha as tested on arbitrary Macs until a clean install/attach test succeeds on a Mac not limited by the Development profile.
+The public binary is an alpha and must not include the separate Development profile. Do not describe it as tested on arbitrary Macs until a clean install/attach test succeeds on a Mac not limited by the Development profile.

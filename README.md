@@ -7,7 +7,7 @@ https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.32-alpha.1/MacUS
 
 MacUSBIP is a native macOS app for discovering USB/IP servers on a local network and attaching remote USB devices to the Mac through Apple's `IOUSBHostControllerInterface`.
 
-> **Alpha status:** HID attachment (tested with a Logitech USB Optical Mouse) has been demonstrated on two Macs. A Developer ID provisioning profile containing Apple's USB host-controller entitlement is now embedded in the signed universal build. That build has not yet been notarized or tested on a clean Mac, so the binary release remains a draft. Audio/isochronous devices and USB mass storage are out of scope and unverified.
+> **Alpha status:** The universal installer is Developer ID signed and notarized, and includes Apple's USB host-controller entitlement. HID attach has been demonstrated with a Logitech USB Optical Mouse on two Macs. A clean-machine attach test is still pending. Audio/isochronous devices and USB mass storage are unsupported.
 
 ## Features
 
@@ -57,7 +57,7 @@ Audio and other isochronous devices are not supported. USB mass storage is not s
 
 ## Distribution signing status
 
-The signed Developer ID build embeds a matching profile with `ProvisionsAllDevices` and the HCI entitlement. The app and installer have trusted Apple timestamps. Notarization and a clean-machine HID attach test are still pending, so do not treat the current draft binary as a finished public release.
+The published PKG is Developer ID signed and notarized. Its embedded app uses the matching Developer ID profile with `ProvisionsAllDevices` and HCI. HID attach on a clean Mac remains unverified; see the [published alpha release](https://github.com/tarekwasfy01/MacUSBIP/releases/tag/v0.1.32-alpha.1).
 
 See [Alpha scope](docs/ALPHA.md), [architecture](docs/ARCHITECTURE.md), [security notes](docs/SECURITY.md), [hardware test record](docs/TESTED-HARDWARE.md), and [third-party notices](THIRD-PARTY-NOTICES.md).
 
