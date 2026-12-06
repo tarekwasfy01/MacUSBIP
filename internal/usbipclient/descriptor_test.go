@@ -56,7 +56,7 @@ func TestInspectRetriesTransientBusyOnDescriptorRead(t *testing.T) {
 	configuration := []byte{9, 2, 9, 0, 0, 1, 0, 0x80, 50}
 	serverDone := make(chan error, 1)
 	go func() {
-		for requestNumber := 0; requestNumber < 5; requestNumber++ {
+		for requestNumber := 0; requestNumber < 8; requestNumber++ {
 			request, err := readTestPacket(peer)
 			if err != nil {
 				serverDone <- err
@@ -75,14 +75,25 @@ func TestInspectRetriesTransientBusyOnDescriptorRead(t *testing.T) {
 				}
 				continue
 			}
-			switch setup[1] {
-			case 6:
-				if setup[3] == 1 {
+			switch setup[3] {
+			case 1:
+				if setup[2] == 0 {
 					payload = deviceDescriptor
-				} else {
-					payload = configuration
 				}
-			case 9:
+			case 2:
+				payload = configuration
+			case 3:
+				switch setup[2] {
+				case 0:
+					payload = []byte{4, 3, 0x09, 0x04}
+				case 1:
+					payload = []byte{10, 3, 'T', 0, 'e', 0, 's', 0, 't', 0}
+				case 2:
+					payload = []byte{12, 3, 'M', 0, 'o', 0, 'u', 0, 's', 0, 'e', 0}
+				default:
+					serverDone <- errors.New("unexpected USB string descriptor index")
+					return
+				}
 			default:
 				serverDone <- errors.New("unexpected control request")
 				return
@@ -106,6 +117,9 @@ func TestInspectRetriesTransientBusyOnDescriptorRead(t *testing.T) {
 	}
 	if report.DeviceDescriptor == "" || report.ConfigurationDescriptor == "" {
 		t.Fatalf("Inspect returned incomplete descriptors: %+v", report)
+	}
+	if report.ManufacturerName != "Test" || report.ProductName != "Mouse" {
+		t.Fatalf("Inspect returned unexpected USB string descriptors: %+v", report)
 	}
 	if err := <-serverDone; err != nil {
 		t.Fatal(err)

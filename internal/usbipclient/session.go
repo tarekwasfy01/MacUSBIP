@@ -400,7 +400,7 @@ func (s *Session) readLoop() {
 		if h.Command != retSubmit || actual > p.length ||
 			(len(p.isoPackets) != 0 && packetCount != uint32(len(p.isoPackets))) ||
 			(len(p.isoPackets) == 0 && packetCount != 0 && packetCount != 0xffffffff) {
-			s.fail(fmt.Errorf("invalid USB/IP transfer response"))
+			s.fail(fmt.Errorf("invalid USB/IP transfer response (command=%d actual=%d requested=%d iso_packets=%d)", h.Command, actual, p.length, packetCount))
 			return
 		}
 		var data []byte

@@ -84,7 +84,7 @@ func TestAttachFlowAgainstFakeUSBIPServer(t *testing.T) {
 			serverDone <- e
 			return
 		}
-		for i := 0; i < 5; i++ {
+		for i := 0; i < 8; i++ {
 			var packet [48]byte
 			if _, e = io.ReadFull(conn, packet[:]); e != nil {
 				serverDone <- e
@@ -98,10 +98,26 @@ func TestAttachFlowAgainstFakeUSBIPServer(t *testing.T) {
 			var data []byte
 			switch setup[1] {
 			case 6:
-				if setup[3] == 1 {
+				switch setup[3] {
+				case 1:
 					data = deviceDescriptor
-				} else {
+				case 2:
 					data = config
+				case 3:
+					switch setup[2] {
+					case 0:
+						data = []byte{4, 3, 0x09, 0x04}
+					case 1:
+						data = []byte{10, 3, 'T', 0, 'e', 0, 's', 0, 't', 0}
+					case 2:
+						data = []byte{12, 3, 'M', 0, 'o', 0, 'u', 0, 's', 0, 'e', 0}
+					default:
+						serverDone <- io.ErrUnexpectedEOF
+						return
+					}
+				default:
+					serverDone <- io.ErrUnexpectedEOF
+					return
 				}
 				if n := int(binary.LittleEndian.Uint16(setup[6:8])); n < len(data) {
 					data = data[:n]

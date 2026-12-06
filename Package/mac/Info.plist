@@ -21,7 +21,7 @@
 	<key>CFBundleVersion</key>
 	<string>33</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Find shared serial cables on your local network.</string>
+	<string>Find USB/IP servers and shared USB devices on your local network.</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSPrincipalClass</key>
