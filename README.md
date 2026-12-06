@@ -58,4 +58,4 @@ See [Alpha scope](docs/ALPHA.md), [architecture](docs/ARCHITECTURE.md), [securit
 
 ## Licensing
 
-The original MacUSBIP application and Go engine are BSD-2-Clause. `Server/usbipd-peer` is MIT-licensed. Adapted USB/IP protocol and status code retain their upstream MIT/BSD-2-Clause notices. Go runtime notices are included under `licenses/`. See [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The original MacUSBIP application and Go engine are BSD-2-Clause. `Server/usbipd-peer` is MIT-licensed. Adapted USB/IP protocol and status code retain their upstream MIT/BSD-2-Clause notices. Go runtime notices are included. See [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
