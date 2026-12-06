@@ -1,5 +1,10 @@
 # MacUSBIP — USB/IP client for macOS
 
+## Download
+https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.32-alpha.1/MacUSBIP-0.1.32.pkg
+
+## Info
+
 MacUSBIP is a native macOS app for discovering USB/IP servers on a local network and attaching remote USB devices to the Mac through Apple's `IOUSBHostControllerInterface`.
 
 > **Alpha status:** HID attachment (tested with a Logitech USB Optical Mouse) has been demonstrated on two Macs. A Developer ID provisioning profile containing Apple's USB host-controller entitlement is now embedded in the signed universal build. That build has not yet been notarized or tested on a clean Mac, so the binary release remains a draft. Audio/isochronous devices and USB mass storage are out of scope and unverified.
