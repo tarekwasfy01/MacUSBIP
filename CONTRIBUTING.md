@@ -12,8 +12,4 @@
 - Never submit signing keys, provisioning profiles, keychain exports, SSH
   credentials, or raw user debug bundles.
 
-## Scope expectations
 
-USB audio, isochronous transfers, and mass storage are outside the current alpha
-scope. Changes that claim support for them need hardware-backed results and
-updated documentation before the claim is added.
