@@ -1,6 +1,7 @@
 package usbipclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -112,6 +113,68 @@ func TestTransferSerializesPeriodicInterval(t *testing.T) {
 	result, err := s.TransferDetailedWithInterval(ctx, 1, true, [8]byte{}, nil, 1, 8)
 	if err != nil || len(result.Data) != 1 || result.Data[0] != 7 {
 		t.Fatalf("periodic transfer result=%+v err=%v", result, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIsochronousTransferCarriesPacketDescriptorRoundTrip(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	s := newSession(client, Device{Bus: 1, Number: 1})
+	defer s.Close()
+	wantPCM := []byte{0x10, 0x20, 0x30, 0x40}
+	done := make(chan error, 1)
+	go func() {
+		var request [48]byte
+		if _, err := io.ReadFull(peer, request[:]); err != nil {
+			done <- err
+			return
+		}
+		var payload [20]byte
+		if _, err := io.ReadFull(peer, payload[:]); err != nil {
+			done <- err
+			return
+		}
+		if binary.BigEndian.Uint32(request[24:28]) != 4 || binary.BigEndian.Uint32(request[28:32]) != 123 ||
+			binary.BigEndian.Uint32(request[32:36]) != 1 || binary.BigEndian.Uint32(request[36:40]) != 1 {
+			done <- errors.New("isochronous request header mismatch")
+			return
+		}
+		if !bytes.Equal(payload[:4], wantPCM) || binary.BigEndian.Uint32(payload[4:8]) != 0 ||
+			binary.BigEndian.Uint32(payload[8:12]) != 4 || binary.BigEndian.Uint32(payload[12:16]) != 0 ||
+			binary.BigEndian.Uint32(payload[16:20]) != 0 {
+			done <- errors.New("isochronous payload/descriptor mismatch")
+			return
+		}
+		var response [48]byte
+		binary.BigEndian.PutUint32(response[:4], retSubmit)
+		copy(response[4:8], request[4:8])
+		binary.BigEndian.PutUint32(response[24:28], 4)
+		binary.BigEndian.PutUint32(response[32:36], 1)
+		if _, err := peer.Write(response[:]); err != nil {
+			done <- err
+			return
+		}
+		var descriptor [16]byte
+		binary.BigEndian.PutUint32(descriptor[4:8], 4)
+		binary.BigEndian.PutUint32(descriptor[8:12], 4)
+		if _, err := peer.Write(descriptor[:]); err != nil {
+			done <- err
+			return
+		}
+		done <- nil
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	completion, err := s.IsochronousTransferDetailed(ctx, 1, false, wantPCM, 4, 123, 1,
+		[]IsoPacket{{Offset: 0, Length: 4}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(completion.IsoPackets) != 1 || completion.IsoPackets[0].ActualLength != 4 || completion.ActualLength != 4 {
+		t.Fatalf("unexpected isochronous completion: %+v", completion)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)

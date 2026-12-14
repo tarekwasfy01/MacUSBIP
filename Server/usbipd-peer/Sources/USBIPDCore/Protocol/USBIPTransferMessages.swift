@@ -18,6 +18,30 @@ private let usbipCommandPrefixSize = USBIPProtocol.commandMessagePrefixSize
 /// Offset at which the command-specific block begins.
 private let usbipCommandBlockOffset = USBIPBasicHeader.encodedSize
 
+/// One USB/IP isochronous packet descriptor (usbip_iso_packet_descriptor).
+public struct USBIPIsochronousPacket: Equatable, Sendable {
+    public let offset: UInt32
+    public let length: UInt32
+    public let actualLength: UInt32
+    public let status: Int32
+
+    public init(offset: UInt32, length: UInt32, actualLength: UInt32 = 0, status: Int32 = 0) {
+        self.offset = offset
+        self.length = length
+        self.actualLength = actualLength
+        self.status = status
+    }
+
+    func encode() -> Data {
+        var data = Data()
+        data.append(EndiannessConverter.writeUInt32ToData(offset))
+        data.append(EndiannessConverter.writeUInt32ToData(length))
+        data.append(EndiannessConverter.writeUInt32ToData(actualLength))
+        data.append(EndiannessConverter.writeInt32ToData(status))
+        return data
+    }
+}
+
 /// USB/IP SUBMIT request message (USBIP_CMD_SUBMIT)
 public struct USBIPSubmitRequest: USBIPMessageCodable {
     public let seqnum: UInt32              // Unique request sequence number
@@ -31,6 +55,7 @@ public struct USBIPSubmitRequest: USBIPMessageCodable {
     public let interval: UInt32            // Polling interval for interrupt transfers
     public let setup: Data                 // 8 bytes setup packet for control transfers
     public let transferBuffer: Data?       // Variable length data for OUT transfers
+    public let isochronousPackets: [USBIPIsochronousPacket]
 
     public var command: USBIPProtocol.Command { return .submitRequest }
 
@@ -50,7 +75,8 @@ public struct USBIPSubmitRequest: USBIPMessageCodable {
         numberOfPackets: UInt32 = 0,
         interval: UInt32 = 0,
         setup: Data = Data(count: 8),
-        transferBuffer: Data? = nil
+        transferBuffer: Data? = nil,
+        isochronousPackets: [USBIPIsochronousPacket] = []
     ) {
         self.seqnum = seqnum
         self.devid = devid
@@ -63,6 +89,7 @@ public struct USBIPSubmitRequest: USBIPMessageCodable {
         self.interval = interval
         self.setup = setup
         self.transferBuffer = transferBuffer
+        self.isochronousPackets = isochronousPackets
     }
 
     public func encode() throws -> Data {
@@ -85,9 +112,10 @@ public struct USBIPSubmitRequest: USBIPMessageCodable {
         }
 
         // Transfer buffer, present only on OUT transfers
-        if let transferBuffer = transferBuffer {
+        if direction == 0, let transferBuffer = transferBuffer {
             data.append(transferBuffer)
         }
+        for packet in isochronousPackets { data.append(packet.encode()) }
 
         return data
     }
@@ -108,10 +136,35 @@ public struct USBIPSubmitRequest: USBIPMessageCodable {
         // setup occupies the last 8 bytes of the command block
         let setup = data.subdata(in: (base + 20)..<usbipCommandPrefixSize)
 
+        let direction = try EndiannessConverter.readUInt32FromData(data, at: 12)
+        let numberOfPackets = try EndiannessConverter.readUInt32FromData(data, at: base + 12)
+        guard numberOfPackets <= 1024, (direction == 0 || direction == 1) else { throw USBIPProtocolError.invalidDataLength }
+        let payloadStart = usbipCommandPrefixSize
+        let descriptorsStart = payloadStart + (direction == 0 ? Int(transferBufferLength) : 0)
+        let expectedLength = descriptorsStart + Int(numberOfPackets) * 16
+        guard data.count == expectedLength else { throw USBIPProtocolError.invalidDataLength }
         var transferBuffer: Data?
-        if data.count > usbipCommandPrefixSize && transferBufferLength > 0 {
-            let remaining = data.subdata(in: usbipCommandPrefixSize..<data.count)
-            transferBuffer = remaining.prefix(Int(transferBufferLength))
+        if direction == 0 && transferBufferLength > 0 {
+            transferBuffer = data.subdata(in: payloadStart..<descriptorsStart)
+        }
+        var packets: [USBIPIsochronousPacket] = []
+        packets.reserveCapacity(Int(numberOfPackets))
+        if numberOfPackets > 0 {
+            var previousEnd: UInt32 = 0
+            for index in 0..<Int(numberOfPackets) {
+                let offset = descriptorsStart + index * 16
+                let packet = USBIPIsochronousPacket(
+                    offset: try EndiannessConverter.readUInt32FromData(data, at: offset),
+                    length: try EndiannessConverter.readUInt32FromData(data, at: offset + 4),
+                    actualLength: try EndiannessConverter.readUInt32FromData(data, at: offset + 8),
+                    status: try EndiannessConverter.readInt32FromData(data, at: offset + 12)
+                )
+                let end = UInt64(packet.offset) + UInt64(packet.length)
+                guard packet.length > 0, end <= UInt64(transferBufferLength), packet.offset >= previousEnd,
+                      packet.actualLength == 0, packet.status == 0 else { throw USBIPProtocolError.invalidDataLength }
+                previousEnd = UInt32(end)
+                packets.append(packet)
+            }
         }
 
         return USBIPSubmitRequest(
@@ -122,10 +175,11 @@ public struct USBIPSubmitRequest: USBIPMessageCodable {
             transferFlags: try EndiannessConverter.readUInt32FromData(data, at: base),
             transferBufferLength: transferBufferLength,
             startFrame: try EndiannessConverter.readUInt32FromData(data, at: base + 8),
-            numberOfPackets: try EndiannessConverter.readUInt32FromData(data, at: base + 12),
+            numberOfPackets: numberOfPackets,
             interval: try EndiannessConverter.readUInt32FromData(data, at: base + 16),
             setup: setup,
-            transferBuffer: transferBuffer
+            transferBuffer: transferBuffer,
+            isochronousPackets: packets
         )
     }
 }
@@ -142,6 +196,7 @@ public struct USBIPSubmitResponse: USBIPMessageCodable {
     public let numberOfPackets: UInt32     // Number of packets for isochronous transfers
     public let errorCount: UInt32          // Error count for isochronous transfers
     public let transferBuffer: Data?       // Variable length data for IN transfers
+    public let isochronousPackets: [USBIPIsochronousPacket]
 
     public var command: USBIPProtocol.Command { return .submitReply }
 
@@ -160,7 +215,8 @@ public struct USBIPSubmitResponse: USBIPMessageCodable {
         startFrame: UInt32 = 0,
         numberOfPackets: UInt32 = 0,
         errorCount: UInt32 = 0,
-        transferBuffer: Data? = nil
+        transferBuffer: Data? = nil,
+        isochronousPackets: [USBIPIsochronousPacket] = []
     ) {
         self.seqnum = seqnum
         self.devid = devid
@@ -172,6 +228,7 @@ public struct USBIPSubmitResponse: USBIPMessageCodable {
         self.numberOfPackets = numberOfPackets
         self.errorCount = errorCount
         self.transferBuffer = transferBuffer
+        self.isochronousPackets = isochronousPackets
     }
 
     public func encode() throws -> Data {
@@ -186,9 +243,10 @@ public struct USBIPSubmitResponse: USBIPMessageCodable {
         data.append(Data(count: 8)) // padding, where the request carries setup
 
         // Transfer buffer, present only on IN transfers
-        if let transferBuffer = transferBuffer {
+        if direction == 1, let transferBuffer = transferBuffer {
             data.append(transferBuffer)
         }
+        for packet in isochronousPackets { data.append(packet.encode()) }
 
         return data
     }
@@ -207,10 +265,33 @@ public struct USBIPSubmitResponse: USBIPMessageCodable {
         let actualLength = try EndiannessConverter.readUInt32FromData(data, at: base + 4)
 
         var transferBuffer: Data?
-        if data.count > usbipCommandPrefixSize && actualLength > 0 {
-            let remaining = data.subdata(in: usbipCommandPrefixSize..<data.count)
-            transferBuffer = remaining.prefix(Int(actualLength))
+        let direction = try EndiannessConverter.readUInt32FromData(data, at: 12)
+        let numberOfPackets = try EndiannessConverter.readUInt32FromData(data, at: base + 12)
+        guard numberOfPackets <= 1024, (direction == 0 || direction == 1) else { throw USBIPProtocolError.invalidDataLength }
+        let dataStart = usbipCommandPrefixSize
+        let descriptorsStart = dataStart + (direction == 1 ? Int(actualLength) : 0)
+        guard data.count == descriptorsStart + Int(numberOfPackets) * 16 else { throw USBIPProtocolError.invalidDataLength }
+        if direction == 1 && actualLength > 0 { transferBuffer = data.subdata(in: dataStart..<descriptorsStart) }
+        var packets: [USBIPIsochronousPacket] = []
+        var actualPacketBytes: UInt64 = 0
+        var previousEnd: UInt32 = 0
+        for index in 0..<Int(numberOfPackets) {
+            let offset = descriptorsStart + index * 16
+            let packet = USBIPIsochronousPacket(
+                offset: try EndiannessConverter.readUInt32FromData(data, at: offset),
+                length: try EndiannessConverter.readUInt32FromData(data, at: offset + 4),
+                actualLength: try EndiannessConverter.readUInt32FromData(data, at: offset + 8),
+                status: try EndiannessConverter.readInt32FromData(data, at: offset + 12)
+            )
+            let end = UInt64(packet.offset) + UInt64(packet.length)
+            guard packet.length > 0, packet.actualLength <= packet.length,
+                  end <= 16 * 1024 * 1024,
+                  packet.offset >= previousEnd else { throw USBIPProtocolError.invalidDataLength }
+            previousEnd = UInt32(end)
+            actualPacketBytes += UInt64(packet.actualLength)
+            packets.append(packet)
         }
+        if numberOfPackets > 0 && actualPacketBytes != UInt64(actualLength) { throw USBIPProtocolError.invalidDataLength }
 
         return USBIPSubmitResponse(
             seqnum: header.seqnum,
@@ -220,9 +301,10 @@ public struct USBIPSubmitResponse: USBIPMessageCodable {
             status: try EndiannessConverter.readInt32FromData(data, at: base),
             actualLength: actualLength,
             startFrame: try EndiannessConverter.readUInt32FromData(data, at: base + 8),
-            numberOfPackets: try EndiannessConverter.readUInt32FromData(data, at: base + 12),
+            numberOfPackets: numberOfPackets,
             errorCount: try EndiannessConverter.readUInt32FromData(data, at: base + 16),
-            transferBuffer: transferBuffer
+            transferBuffer: transferBuffer,
+            isochronousPackets: packets
         )
     }
 }

@@ -128,7 +128,8 @@ public struct USBIPMessageEncoder {
         startFrame: UInt32 = 0,
         numberOfPackets: UInt32 = 0,
         errorCount: UInt32 = 0,
-        transferBuffer: Data? = nil
+        transferBuffer: Data? = nil,
+        isochronousPackets: [USBIPIsochronousPacket] = []
     ) throws -> Data {
         let response = USBIPSubmitResponse(
             seqnum: seqnum,
@@ -140,7 +141,8 @@ public struct USBIPMessageEncoder {
             startFrame: startFrame,
             numberOfPackets: numberOfPackets,
             errorCount: errorCount,
-            transferBuffer: transferBuffer
+            transferBuffer: transferBuffer,
+            isochronousPackets: isochronousPackets
         )
         return try response.encode()
     }

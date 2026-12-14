@@ -122,7 +122,11 @@ func (r DescriptorReport) Plan() (AttachmentPlan, error) {
 			found = 0
 			p.Interfaces = append(p.Interfaces, InterfacePlan{Number: d[2], AlternateSetting: d[3], Class: d[5], Subclass: d[6], Protocol: d[7]})
 		case 5:
-			if current < 0 || len(d) != 7 {
+			// USB Audio Class 1 endpoint descriptors can extend the standard
+			// seven-byte endpoint descriptor with bRefresh and bSynchAddress.
+			// These two bytes are part of the descriptor (not a following
+			// descriptor), so valid 9-byte audio endpoints must be accepted too.
+			if current < 0 || (len(d) != 7 && len(d) != 9) {
 				return p, fmt.Errorf("invalid or orphan endpoint descriptor")
 			}
 			address := d[2]

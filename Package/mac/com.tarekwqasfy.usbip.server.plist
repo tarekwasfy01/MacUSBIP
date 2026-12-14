@@ -12,7 +12,7 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<false/>
+	<true/>
 	<key>AssociatedBundleIdentifiers</key>
 	<array>
 		<string>com.tarekwqasfy.usbip</string>

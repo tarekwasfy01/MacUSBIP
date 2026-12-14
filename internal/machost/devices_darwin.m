@@ -110,12 +110,22 @@ static BOOL profileDescriptor(uint64_t address, VCOMUSBDeviceProfile *profile) {
         const uint8_t *d = data.bytes;
         NSNumber *key = @(d[2]);
         uint16_t packet = d[4] | (d[5] << 8);
+        if (getenv("VCOM_USBIP_TRACE_CI"))
+            NSLog(@"VCOM registry checking address=%02x attributes=%02x packet=%u speed=%u bulkMatch=%d",
+                  d[2], d[3], packet, profile.usbIPSpeed,
+                  d[3] == 2 && profile.usbIPSpeed == 3 && packet == 512);
         if (d[0] != 7 || d[1] != 5 || (d[2] & 0x70)) { valid = NO; break; }
         if (d[2] == 0) {
             if (d[3] != 0 || (packet != 8 && packet != 16 && packet != 32 && packet != 64)) valid = NO;
         } else if (!(d[2] & 0xf)) { valid = NO; }
         else if ((d[3] & 3) == 2) {
-            if (d[3] != 2 || !((profile.usbIPSpeed == 3 && packet == 512) ||
+            BOOL highSpeedBulk = profile.usbIPSpeed == 3 && packet == 512;
+            BOOL legacySpeedBulk = (profile.usbIPSpeed == 1 || profile.usbIPSpeed == 2) &&
+                 (packet == 8 || packet == 16 || packet == 32 || packet == 64);
+            if (getenv("VCOM_USBIP_TRACE_CI"))
+                NSLog(@"VCOM registry bulk validation address=%02x exact=%d high=%d legacy=%d currentValid=%d",
+                      d[2], d[3] == 2, highSpeedBulk, legacySpeedBulk, valid);
+            if (d[3] != 2 || !(highSpeedBulk ||
                 ((profile.usbIPSpeed == 1 || profile.usbIPSpeed == 2) &&
                  (packet == 8 || packet == 16 || packet == 32 || packet == 64)))) valid = NO;
         } else if ((d[3] & 3) == 3) {
@@ -134,6 +144,21 @@ static BOOL profileDescriptor(uint64_t address, VCOMUSBDeviceProfile *profile) {
         // descriptor. Keep one allowlist entry while preserving their routing
         // through the original full configuration descriptor.
         if (![variants containsObject:copy]) [variants addObject:copy];
+        if (getenv("VCOM_USBIP_TRACE_CI"))
+            NSLog(@"VCOM registry accepted endpoint descriptor address=%02x speed=%u", d[2], profile.usbIPSpeed);
+    }
+    if (getenv("VCOM_USBIP_TRACE_CI")) {
+        NSLog(@"VCOM registry profile check valid=%d host=%d profile=%d speed=%u descriptors=%lu ep0=%lu",
+              valid, host != nil, profile != nil, profile.usbIPSpeed,
+              (unsigned long)descriptors.count, (unsigned long)allowed[@0].count);
+        for (NSData *data in descriptors) {
+            const uint8_t *d = data.bytes;
+            NSLog(@"VCOM registry endpoint len=%lu address=%02x attributes=%02x packet=%u interval=%u",
+                  (unsigned long)data.length, data.length > 2 ? d[2] : 0,
+                  data.length > 3 ? d[3] : 0,
+                  data.length > 5 ? (unsigned)(d[4] | (d[5] << 8)) : 0,
+                  data.length > 6 ? d[6] : 0);
+        }
     }
     if (!valid || !profile || allowed[@0].count != 1) {
 #if !__has_feature(objc_arc)

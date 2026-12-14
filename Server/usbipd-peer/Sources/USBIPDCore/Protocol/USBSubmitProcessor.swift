@@ -149,7 +149,8 @@ public class USBSubmitProcessor {
                 startFrame: errorResponse.startFrame,
                 numberOfPackets: errorResponse.numberOfPackets,
                 errorCount: errorResponse.errorCount,
-                transferBuffer: errorResponse.transferBuffer
+                transferBuffer: errorResponse.transferBuffer,
+                isochronousPackets: errorResponse.isochronousPackets
             )
         }
 
@@ -180,7 +181,8 @@ public class USBSubmitProcessor {
             timeout: usbOperationTimeout,
             startFrame: request.startFrame,
             numberOfPackets: request.numberOfPackets,
-            interval: request.interval
+            interval: request.interval,
+            isochronousPackets: request.isochronousPackets
         )
 
         // Track the URB
@@ -236,7 +238,8 @@ public class USBSubmitProcessor {
                 startFrame: response.startFrame,
                 numberOfPackets: response.numberOfPackets,
                 errorCount: response.errorCount,
-                transferBuffer: response.transferBuffer
+                transferBuffer: response.transferBuffer,
+                isochronousPackets: response.isochronousPackets
             )
         } catch {
             // Aborting a pipe makes the transfer in flight fail, so a cancelled request
@@ -263,7 +266,8 @@ public class USBSubmitProcessor {
                 ep: errorResponse.ep,
                 status: errorResponse.status,
                 actualLength: errorResponse.actualLength,
-                transferBuffer: errorResponse.transferBuffer
+                transferBuffer: errorResponse.transferBuffer,
+                isochronousPackets: errorResponse.isochronousPackets
             )
         }
     }
@@ -421,7 +425,7 @@ public class USBSubmitProcessor {
         let device = try createUSBDeviceFromRequest(request)
 
         // Ensure USB interface is open for transfer execution
-        let interfaceNumber: UInt8 = 0 // Control transfers typically use interface 0
+        let interfaceNumber: UInt8 = controlInterfaceNumber(request.setup)
         if !communicator.isInterfaceOpen(device: device, interfaceNumber: interfaceNumber) {
             try await communicator.openUSBInterface(device: device, interfaceNumber: interfaceNumber)
         }
@@ -430,6 +434,18 @@ public class USBSubmitProcessor {
             device: device,
             request: urb
         )
+    }
+
+    private func controlInterfaceNumber(_ setup: Data) -> UInt8 {
+        guard setup.count >= 6 else { return 0 }
+        let requestType = setup[0]
+        let request = setup[1]
+        let recipient = requestType & 0x1f
+        // SET_INTERFACE and class/interface requests must run through the
+        // interface named by wIndex. Audio streaming interfaces are commonly
+        // nonzero (the AudioControl interface is often interface 0).
+        if request == 11 || recipient == 1 { return setup[4] }
+        return 0
     }
 
     /// Execute bulk transfer
@@ -523,7 +539,8 @@ public class USBSubmitProcessor {
             startFrame: request.startFrame,
             numberOfPackets: request.numberOfPackets,
             errorCount: UInt32(result.errorCount),
-            transferBuffer: result.data
+            transferBuffer: result.data,
+            isochronousPackets: result.isochronousPackets
         )
     }
 
@@ -589,7 +606,10 @@ public class USBSubmitProcessor {
             startFrame: request.startFrame,
             numberOfPackets: request.numberOfPackets,
             errorCount: 0,
-            transferBuffer: nil
+            transferBuffer: nil,
+            isochronousPackets: request.isochronousPackets.map {
+                USBIPIsochronousPacket(offset: $0.offset, length: $0.length, status: status)
+            }
         )
     }
 

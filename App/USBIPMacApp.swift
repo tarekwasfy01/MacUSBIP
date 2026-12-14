@@ -1,5 +1,6 @@
 import AppKit
 import Common
+import CoreAudio
 import Darwin
 import Dispatch
 import IOKit
@@ -13,10 +14,13 @@ private extension USBDevice {
     var stableListID: String { "\(busID)-\(deviceID)" }
 }
 
-/// Registers the root-only server as an SMAppService LaunchDaemon. macOS controls
-/// first-time administrator approval in System Settings.
+/// Starts the installed root daemon through launchd. macOS authorizes each
+/// privileged start/stop with its standard administrator dialog.
 private enum AdminUSBIPServer {
-    private static let service = SMAppService.daemon(plistName: "com.tarekwqasfy.usbip.server.plist")
+    private static let oldService = SMAppService.daemon(plistName: "com.tarekwqasfy.usbip.server.plist")
+    private static let label = "com.tarekwqasfy.usbip.rootserver"
+    private static let plistPath = "/Library/LaunchDaemons/com.tarekwqasfy.usbip.rootserver.plist"
+    private static let helperPath = "/Library/Application Support/USBIPMac/USBIPMacServer"
     private static let portFileName = "USBIPMac/server-port"
 
     static func start(port: UInt16) throws {
@@ -24,72 +28,84 @@ private enum AdminUSBIPServer {
             .appendingPathComponent("Library/Application Support", isDirectory: true)
             .appendingPathComponent(portFileName)
         try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("\(port)\n".utf8).write(to: configURL, options: .atomic)
+        let configData = Data("\(port)\n".utf8)
+        if FileManager.default.fileExists(atPath: configURL.path) {
+            // Some macOS home folders have an inherited ACL denying deletion in
+            // ~/Library/Application Support. Data.write(.atomic) replaces the
+            // file by renaming a temporary file and fails with EPERM there.
+            // The port is a single short line, so truncate/write the existing,
+            // user-owned config file in place instead.
+            let handle = try FileHandle(forWritingTo: configURL)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: configData)
+            try handle.synchronize()
+            try handle.close()
+        } else {
+            try configData.write(to: configURL)
+        }
 
-        switch service.status {
-        case .enabled:
-            if isRunning(port: port) { return }
-            // An enabled LaunchDaemon is already approved. Unregistering it here
-            // can trigger another authorization failure and remove its working
-            // registration while macOS is still starting it. Wait for its socket.
-        case .requiresApproval:
-            SMAppService.openSystemSettingsLoginItems()
-            throw approvalRequiredError()
-        case .notRegistered:
-            try service.register()
-            if service.status == .requiresApproval {
-                SMAppService.openSystemSettingsLoginItems()
-                throw approvalRequiredError()
-            }
-        case .notFound:
-            let plistURL = Bundle.main.bundleURL
-                .appendingPathComponent("Contents/Library/LaunchDaemons/com.tarekwqasfy.usbip.server.plist")
-            guard FileManager.default.fileExists(atPath: plistURL.path) else {
-                throw NSError(domain: "USBIPAdminServer", code: 3,
-                              userInfo: [NSLocalizedDescriptionKey: "LaunchDaemon plist is missing at \(plistURL.path). Reinstall the complete app bundle."])
-            }
-            // Some macOS releases report notFound before the first registration.
-            // If the signed plist is physically present, ask ServiceManagement to
-            // validate/register it and surface its actionable error if rejected.
-            try service.register()
-        @unknown default:
-            throw NSError(domain: "USBIPAdminServer", code: 4,
-                          userInfo: [NSLocalizedDescriptionKey: "Unknown macOS helper authorization state."])
-        }
-        if service.status == .requiresApproval {
-            SMAppService.openSystemSettingsLoginItems()
-            throw approvalRequiredError()
-        }
+        guard isInstalled else { throw installRequiredError() }
+        // Remove a stale SMAppService registration from older releases. On
+        // macOS 26, BTM can report it enabled while failing to resolve its path.
+        try? oldService.unregister()
+        let command = "if /bin/launchctl print system/\(label) >/dev/null 2>&1; then /bin/launchctl kickstart -k system/\(label); else /bin/launchctl bootstrap system \(shellQuote(plistPath)) && /bin/launchctl kickstart -k system/\(label); fi"
+        try runAdministratorCommand(command)
         let deadline = Date().addingTimeInterval(8)
         while Date() < deadline {
             if isRunning(port: port) { return }
             Thread.sleep(forTimeInterval: 0.2)
         }
         throw NSError(domain: "USBIPAdminServer", code: 6,
-                      userInfo: [NSLocalizedDescriptionKey: "USB/IP Server is enabled in Login Items, but TCP port \(port) is not listening. Check ~/Library/Application Support/USBIPMac/daemon.log for the startup stage and error."])
+                      userInfo: [NSLocalizedDescriptionKey: "USB/IP launchd helper was started, but TCP port \(port) is not listening. Check ~/Library/Application Support/USBIPMac/daemon.log and /var/log/com.tarekwqasfy.usbip.server.log."])
     }
 
     static func stop(port: UInt16) throws {
-        guard service.status != .notRegistered else { return }
-        try service.unregister()
-    }
-
-    static var authorizationState: String {
-        switch service.status {
-        case .notRegistered: "notRegistered"
-        case .enabled: "enabled"
-        case .requiresApproval: "requiresApproval"
-        case .notFound: "notFound"
-        @unknown default: "unknown"
+        guard isInstalled else { return }
+        try runAdministratorCommand("/bin/launchctl kill SIGTERM system/\(label) >/dev/null 2>&1 || true")
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if !isRunning(port: port) { return }
+            Thread.sleep(forTimeInterval: 0.1)
         }
     }
+
+    static var isInstalled: Bool {
+        FileManager.default.isExecutableFile(atPath: helperPath) && FileManager.default.fileExists(atPath: plistPath)
+    }
+
+    static var authorizationState: String { isInstalled ? "installed" : "notInstalled" }
 
     static func requestSetup() throws {
-        defer { SMAppService.openSystemSettingsLoginItems() }
-        if service.status == .notRegistered || service.status == .notFound {
-            try service.register()
+        guard isInstalled else { throw installRequiredError() }
+        try? oldService.unregister()
+        let command = "/bin/launchctl print system/\(label) >/dev/null 2>&1 || /bin/launchctl bootstrap system \(shellQuote(plistPath))"
+        try runAdministratorCommand(command)
+    }
+
+    private static func installRequiredError() -> NSError {
+        NSError(domain: "USBIPAdminServer", code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "The USB/IP root helper is not installed. Reinstall MacUSBIP from the signed PKG, then try again."])
+    }
+
+    private static func runAdministratorCommand(_ command: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", "do shell script \(appleQuote(command)) with administrator privileges"]
+        let errors = Pipe()
+        process.standardError = errors
+        do { try process.run() }
+        catch { throw NSError(domain: "USBIPAdminServer", code: 7,
+                              userInfo: [NSLocalizedDescriptionKey: "Could not open the macOS administrator prompt: \(error.localizedDescription)"]) }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "USBIPAdminServer", code: 8,
+                          userInfo: [NSLocalizedDescriptionKey: message.isEmpty ? "Administrator authorization failed or was cancelled." : message])
         }
     }
+
+    private static func shellQuote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    private static func appleQuote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
 
     static func isRunning(port: UInt16) -> Bool {
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return false }
@@ -124,10 +140,6 @@ private enum AdminUSBIPServer {
         return isReady
     }
 
-    private static func approvalRequiredError() -> NSError {
-        NSError(domain: "USBIPAdminServer", code: 5,
-                userInfo: [NSLocalizedDescriptionKey: "Allow USB/IP Server in System Settings → General → Login Items & Extensions, then press Start server again."])
-    }
 }
 
 private final class USBIPControlServer {
@@ -412,6 +424,9 @@ private final class USBIPControlServer {
 @_silgen_name("USBIPSetDebugLogging") private func USBIPSetDebugLogging(_ enabled: Int32)
 @_silgen_name("USBIPAttach") private func USBIPAttach(_ address: UnsafePointer<CChar>, _ ids: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("USBIPDetach") private func USBIPDetach() -> UnsafeMutablePointer<CChar>?
+@_silgen_name("USBIPAudioStart") private func USBIPAudioStart(_ address: UnsafePointer<CChar>, _ busID: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("USBIPAudioStop") private func USBIPAudioStop() -> UnsafeMutablePointer<CChar>?
+@_silgen_name("USBIPAudioStatus") private func USBIPAudioStatus() -> UnsafeMutablePointer<CChar>?
 @_silgen_name("USBIPFree") private func USBIPFree(_ value: UnsafeMutablePointer<CChar>)
 
 struct RemoteDevice: Decodable, Identifiable, Hashable {
@@ -436,9 +451,35 @@ struct RemoteDevice: Decodable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey { case path = "Path", busID = "BusID", vendor = "Vendor", product = "Product", interfaces = "Interfaces" }
 }
 
+private func remoteInterfaceTypes(configurationHex: String?) -> [String] {
+    guard let configurationHex, configurationHex.count.isMultiple(of: 2) else { return [] }
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(configurationHex.count / 2)
+    var cursor = configurationHex.startIndex
+    while cursor < configurationHex.endIndex {
+        let next = configurationHex.index(cursor, offsetBy: 2)
+        guard let byte = UInt8(configurationHex[cursor..<next], radix: 16) else { return [] }
+        bytes.append(byte)
+        cursor = next
+    }
+    var types = Set<String>()
+    var offset = 0
+    while offset + 2 <= bytes.count {
+        let length = Int(bytes[offset])
+        guard length >= 2, offset + length <= bytes.count else { break }
+        if bytes[offset + 1] == 4, length >= 9 {
+            let name = usbDeviceTypeName(bytes[offset + 5], subclass: bytes[offset + 6], protocolCode: bytes[offset + 7])
+            if name != "USB-Gerät" { types.insert(name) }
+        }
+        offset += length
+    }
+    return types.sorted()
+}
+
 private struct RemoteDeviceStrings: Decodable {
     let manufacturerName: String?
     let productName: String?
+    let configurationDescriptorHex: String?
 }
 
 private struct RemoteInspection: Decodable {
@@ -512,6 +553,263 @@ private struct EngineReply: Decodable {
     let error: String?
 }
 
+private struct AudioReply: Decodable {
+    let ok: Bool?
+    let error: String?
+    let direction: String?
+    let endpoint: UInt8?
+    let sampleRate: Int?
+    let channels: Int?
+    let halPCMPort: Int?
+    let running: Bool?
+    let starting: Bool?
+}
+
+private enum AdminAudioHAL {
+    static let identifier = "com.tarekwasfy.usbip.audio.device"
+    private static var priorOutput: AudioDeviceID?
+    private static var priorSystemOutput: AudioDeviceID?
+    static let destination = URL(fileURLWithPath: "/Library/Audio/Plug-Ins/HAL/MacUSBIPAudio.driver", isDirectory: true)
+    private static let installMarker = URL(fileURLWithPath: "/Library/Preferences/com.tarekwasfy.usbip.audio-installed")
+    private static let backup = URL(fileURLWithPath: "/Library/Audio/Plug-Ins/HAL/MacUSBIPAudio.driver.macusbip-backup", isDirectory: true)
+    private static let previousOutputKey = "USBIPMac.AudioPreviousOutputUID"
+    private static let previousSystemOutputKey = "USBIPMac.AudioPreviousSystemOutputUID"
+
+    @discardableResult
+    static func installFromBundle() throws -> Bool {
+        guard let source = Bundle.main.resourceURL?.appendingPathComponent("MacUSBIPAudio.driver", isDirectory: true),
+              FileManager.default.fileExists(atPath: source.appendingPathComponent("Contents/Info.plist").path),
+              FileManager.default.fileExists(atPath: source.appendingPathComponent("Contents/MacOS/MacUSBIPAudio").path) else {
+            throw NSError(domain: "USBIPAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "The signed virtual audio driver is missing from this app build."])
+        }
+        // Avoid restarting Core Audio when it already has the exact driver
+        // bundled with this app. If an older MacUSBIP version is loaded, replace
+        // it before streaming; the old two-channel plugin cannot expose the
+        // four-channel M4 input/output layout used by the current relay.
+        if isAvailable, bundlesMatch(source, destination) {
+            try selectAsDefaultOutput()
+            return false
+        }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            guard let existing = NSDictionary(contentsOf: destination.appendingPathComponent("Contents/Info.plist")) as? [String: Any],
+                  existing["CFBundleIdentifier"] as? String == "com.tarekwasfy.usbip.audio" else {
+                throw NSError(domain: "USBIPAudio", code: 7, userInfo: [NSLocalizedDescriptionKey: "A different HAL driver already occupies the MacUSBIP install path. It was left untouched."])
+            }
+            if bundlesMatch(source, destination) && isRootOwned(destination) && isReadableByCoreAudio(destination) {
+                try runAdministratorCommand("/bin/launchctl kickstart -k system/com.apple.audio.coreaudiod")
+                let existingDeadline = Date().addingTimeInterval(15)
+                while Date() < existingDeadline {
+                    if isAvailable {
+                        try selectAsDefaultOutput()
+                        return false
+                    }
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                throw NSError(domain: "USBIPAudio", code: 4, userInfo: [NSLocalizedDescriptionKey: "The installed MacUSBIP HAL bundle is present but Core Audio has not exposed it."])
+            }
+            // A prior installation may have preserved another HAL bundle as a
+            // backup. If our own installed driver and its ownership marker are
+            // already present, reuse that working driver rather than entering
+            // the replacement path (which must never overwrite the backup).
+            if bundlesMatch(source, destination),
+               FileManager.default.fileExists(atPath: backup.path),
+               isRootOwned(destination), isReadableByCoreAudio(destination) {
+                try runAdministratorCommand("/bin/launchctl kickstart -k system/com.apple.audio.coreaudiod")
+                let reuseDeadline = Date().addingTimeInterval(15)
+                while Date() < reuseDeadline {
+                    if isAvailable {
+                        try selectAsDefaultOutput()
+                        return false
+                    }
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                throw NSError(domain: "USBIPAudio", code: 4,
+                              userInfo: [NSLocalizedDescriptionKey: "The preserved MacUSBIP HAL driver did not appear in Core Audio after restart."])
+            }
+        }
+        if FileManager.default.fileExists(atPath: backup.path) && !wasInstalledByMacUSBIP {
+            throw NSError(domain: "USBIPAudio", code: 8, userInfo: [NSLocalizedDescriptionKey: "A previous HAL backup already exists. The installer will not overwrite it."])
+        }
+        let staging = destination.deletingLastPathComponent().appendingPathComponent("MacUSBIPAudio.installing", isDirectory: true)
+        var command = "/bin/rm -rf \(shellQuote(staging.path)) && /usr/bin/ditto \(shellQuote(source.path)) \(shellQuote(staging.path)) && /usr/sbin/chown -R root:wheel \(shellQuote(staging.path)) && /bin/chmod -R u+rwX,go+rX \(shellQuote(staging.path))"
+        if FileManager.default.fileExists(atPath: destination.path) && !wasInstalledByMacUSBIP {
+            command += " && /bin/mv \(shellQuote(destination.path)) \(shellQuote(backup.path))"
+        } else if FileManager.default.fileExists(atPath: destination.path) {
+            command += " && /bin/rm -rf \(shellQuote(destination.path))"
+        }
+        command += " && /bin/mv \(shellQuote(staging.path)) \(shellQuote(destination.path)) && /usr/bin/touch \(shellQuote(installMarker.path)) && /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod"
+        try runAdministratorCommand(command)
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if isAvailable {
+                try selectAsDefaultOutput()
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        throw NSError(domain: "USBIPAudio", code: 4, userInfo: [NSLocalizedDescriptionKey: "The HAL driver was installed, but Core Audio has not exposed the virtual device yet. Check Audio MIDI Setup and restart Core Audio if needed."])
+    }
+
+    static func uninstallFromSystem() throws {
+        guard FileManager.default.fileExists(atPath: installMarker.path) else { return }
+        var command = "/bin/rm -rf \(shellQuote(destination.path))"
+        if FileManager.default.fileExists(atPath: backup.path) {
+            command += " && /bin/mv \(shellQuote(backup.path)) \(shellQuote(destination.path))"
+        }
+        command += " && /bin/rm -f \(shellQuote(installMarker.path)) && /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod"
+        try runAdministratorCommand(command)
+    }
+
+    static var wasInstalledByMacUSBIP: Bool {
+        FileManager.default.fileExists(atPath: installMarker.path)
+    }
+
+    private static func runAdministratorCommand(_ command: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", "do shell script \(appleQuote(command)) with administrator privileges"]
+        let errors = Pipe()
+        process.standardError = errors
+        do { try process.run() }
+        catch { throw NSError(domain: "USBIPAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not start the macOS audio driver installer: \(error.localizedDescription)"]) }
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "USBIPAudio", code: 3, userInfo: [NSLocalizedDescriptionKey: message.isEmpty ? "Administrator authorization failed." : message])
+        }
+    }
+
+    private static func bundlesMatch(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let lhsInfo = try? Data(contentsOf: lhs.appendingPathComponent("Contents/Info.plist")),
+              let rhsInfo = try? Data(contentsOf: rhs.appendingPathComponent("Contents/Info.plist")),
+              lhsInfo == rhsInfo,
+              let lhsExecutable = try? Data(contentsOf: lhs.appendingPathComponent("Contents/MacOS/MacUSBIPAudio")),
+              let rhsExecutable = try? Data(contentsOf: rhs.appendingPathComponent("Contents/MacOS/MacUSBIPAudio")) else { return false }
+        return lhsExecutable == rhsExecutable
+    }
+
+    private static func isRootOwned(_ url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let owner = attributes[.ownerAccountID] as? NSNumber else { return false }
+        return owner.intValue == 0
+    }
+
+    private static func isReadableByCoreAudio(_ bundle: URL) -> Bool {
+        let executable = bundle.appendingPathComponent("Contents/MacOS/MacUSBIPAudio")
+        let infoPlist = bundle.appendingPathComponent("Contents/Info.plist")
+        guard let executableAttributes = try? FileManager.default.attributesOfItem(atPath: executable.path),
+              let executablePermissions = executableAttributes[.posixPermissions] as? NSNumber,
+              let plistAttributes = try? FileManager.default.attributesOfItem(atPath: infoPlist.path),
+              let plistPermissions = plistAttributes[.posixPermissions] as? NSNumber else { return false }
+        // CoreAudio runs as a separate system account, not as the installing user
+        // or the wheel group. It therefore needs world read/execute on the driver
+        // and world read on its metadata before it can load the plug-in.
+        return executablePermissions.intValue & 0o005 == 0o005
+            && plistPermissions.intValue & 0o004 == 0o004
+    }
+
+    static var isAvailable: Bool {
+        audioDeviceID != nil
+    }
+
+    static func restoreDefaultOutput() {
+        // CoreAudio device IDs can change when the HAL plugin is replaced or
+        // coreaudiod restarts. Resolve the saved UID against the current device
+        // list first; the cached AudioDeviceID may point at the removed plugin.
+        let value = UserDefaults.standard.string(forKey: previousOutputKey).flatMap(audioDeviceID(forUID:)) ?? priorOutput
+        let systemValue = UserDefaults.standard.string(forKey: previousSystemOutputKey).flatMap(audioDeviceID(forUID:)) ?? priorSystemOutput
+        if var value {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            _ = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &value)
+        }
+        if var systemValue {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            _ = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &systemValue)
+        }
+        self.priorOutput = nil
+        self.priorSystemOutput = nil
+        UserDefaults.standard.removeObject(forKey: previousOutputKey)
+        UserDefaults.standard.removeObject(forKey: previousSystemOutputKey)
+    }
+
+    private static func selectAsDefaultOutput() throws {
+        guard let device = audioDeviceID else { throw NSError(domain: "USBIPAudio", code: 4, userInfo: [NSLocalizedDescriptionKey: "The MacUSBIP virtual output is not available."]) }
+        let systemObject = AudioObjectID(kAudioObjectSystemObject)
+        func currentDevice(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var value = AudioDeviceID(0)
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            guard AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &value) == noErr else { return nil }
+            return value
+        }
+        guard let previous = currentDevice(kAudioHardwarePropertyDefaultOutputDevice) else {
+            throw NSError(domain: "USBIPAudio", code: 5, userInfo: [NSLocalizedDescriptionKey: "Could not read the current macOS audio output."])
+        }
+        guard let previousSystem = currentDevice(kAudioHardwarePropertyDefaultSystemOutputDevice) else {
+            throw NSError(domain: "USBIPAudio", code: 5, userInfo: [NSLocalizedDescriptionKey: "Could not read the current macOS system audio output."])
+        }
+        priorOutput = previous
+        priorSystemOutput = previousSystem
+        if let uid = deviceUID(previous) {
+            UserDefaults.standard.set(uid, forKey: previousOutputKey)
+        }
+        if let uid = deviceUID(previousSystem) {
+            UserDefaults.standard.set(uid, forKey: previousSystemOutputKey)
+        }
+        func setDevice(_ value: AudioDeviceID, selector: AudioObjectPropertySelector) -> OSStatus {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var selected = value
+            return AudioObjectSetPropertyData(systemObject, &address, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &selected)
+        }
+        guard setDevice(device, selector: kAudioHardwarePropertyDefaultOutputDevice) == noErr else {
+            throw NSError(domain: "USBIPAudio", code: 6, userInfo: [NSLocalizedDescriptionKey: "Could not select the MacUSBIP virtual audio output."])
+        }
+        guard setDevice(device, selector: kAudioHardwarePropertyDefaultSystemOutputDevice) == noErr else {
+            _ = setDevice(previous, selector: kAudioHardwarePropertyDefaultOutputDevice)
+            throw NSError(domain: "USBIPAudio", code: 6, userInfo: [NSLocalizedDescriptionKey: "Could not select the MacUSBIP virtual system audio output."])
+        }
+    }
+
+    private static func deviceUID(_ device: AudioDeviceID) -> String? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr,
+              let value else { return nil }
+        return value.takeRetainedValue() as String
+    }
+
+    private static func audioDeviceID(forUID wantedUID: String) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr,
+              size >= UInt32(MemoryLayout<AudioDeviceID>.size) else { return nil }
+        var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return nil }
+        return devices.first { deviceUID($0) == wantedUID }
+    }
+
+    private static var audioDeviceID: AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr,
+              size >= UInt32(MemoryLayout<AudioDeviceID>.size) else { return nil }
+        var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return nil }
+        return devices.first { device in
+            var uidAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var uid: Unmanaged<CFString>?
+            var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(device, &uidAddress, 0, nil, &uidSize, &uid) == noErr,
+                  let value = uid?.takeRetainedValue() as String? else { return false }
+            return value == identifier
+        }
+    }
+
+    private static func shellQuote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    private static func appleQuote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+}
+
 private func usbDeviceShareProblem(_ device: USBDevice, busID: String) -> String? {
     switch DeviceOwnershipInspector().ownership(of: device) {
     case .unbound:
@@ -560,6 +858,7 @@ enum Page: String, CaseIterable, Identifiable {
     @Published var serverAddress = UserDefaults.standard.string(forKey: "USBIPMac.ServerAddress") ?? "127.0.0.1:3240"
     @Published var remoteDevices: [RemoteDevice] = []
     @Published var remoteDeviceNames: [String: String] = [:]
+    @Published var remoteDeviceTypes: [String: String] = [:]
     @Published var identifyingRemoteDevices = Set<String>()
     @Published var nearbyServers: [NearbyServer] = []
     @Published var selectedRemote = Set<String>()
@@ -569,6 +868,10 @@ enum Page: String, CaseIterable, Identifiable {
     @Published var localShareProblems: [String: String] = [:]
     @Published var serverPort = UserDefaults.standard.string(forKey: "USBIPMac.ServerPort") ?? "3240"
     @Published var isSharing = false
+    @Published var audioBusID: String?
+    @Published var audioStarting = false
+    @Published var audioError: String?
+    private var audioMonitor: Timer?
     @Published var isBusy = false
     @Published var isScanningLocal = false
     @Published var status = "Ready"
@@ -814,9 +1117,29 @@ enum Page: String, CaseIterable, Identifiable {
         Task.detached { [weak self] in
             do {
                 let result = try Self.call(USBIPList, address)
+                var names: [String: String] = [:]
+                var types = Dictionary(uniqueKeysWithValues: (result.devices ?? []).map { ($0.busID, $0.typeName) })
+                // DEVLIST may omit interface classes for composite devices that
+                // macOS currently owns. Inspect those descriptors once so audio
+                // selects the HAL route instead of timing out in generic attach.
+                for device in result.devices ?? [] where types[device.busID] == "USB-Gerät" {
+                    if let inspection = try? Self.inspectRemote(address, busID: device.busID),
+                       let descriptors = inspection.descriptors {
+                        if let name = combinedUSBName(descriptors.manufacturerName, descriptors.productName) {
+                            names[device.busID] = name
+                        }
+                        let interfaceTypes = remoteInterfaceTypes(configurationHex: descriptors.configurationDescriptorHex)
+                        if interfaceTypes.contains("Audio") { types[device.busID] = "Audio" }
+                        else if interfaceTypes.count == 1 { types[device.busID] = interfaceTypes[0] }
+                        else if !interfaceTypes.isEmpty { types[device.busID] = "Multifunktionsgerät" }
+                    }
+                }
+                let resolvedNames = names
+                let resolvedTypes = types
                 await MainActor.run { [weak self] in
                     self?.remoteDevices = result.devices ?? []
-                    self?.remoteDeviceNames.removeAll()
+                    self?.remoteDeviceNames = resolvedNames
+                    self?.remoteDeviceTypes = resolvedTypes
                     self?.selectedRemote.formIntersection(Set(result.devices?.map(\.busID) ?? []))
                     self?.record("Found \(result.devices?.count ?? 0) remote device(s)")
                     self?.isBusy = false
@@ -836,9 +1159,13 @@ enum Page: String, CaseIterable, Identifiable {
                 let result = try Self.inspectRemote(address, busID: device.busID)
                 let names = result.descriptors
                 let discoveredName = combinedUSBName(names?.manufacturerName, names?.productName)
+                let discoveredTypes = remoteInterfaceTypes(configurationHex: names?.configurationDescriptorHex)
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     if let discoveredName { self.remoteDeviceNames[device.busID] = discoveredName }
+                    if discoveredTypes.contains("Audio") { self.remoteDeviceTypes[device.busID] = "Audio" }
+                    else if discoveredTypes.count == 1 { self.remoteDeviceTypes[device.busID] = discoveredTypes[0] }
+                    else if !discoveredTypes.isEmpty { self.remoteDeviceTypes[device.busID] = "Multifunktionsgerät" }
                     self.identifyingRemoteDevices.remove(device.busID)
                     self.record(discoveredName.map { "Read USB name: \($0)" } ?? "No USB manufacturer or product name was provided; showing device type and ID.")
                     self.isBusy = false
@@ -875,6 +1202,17 @@ enum Page: String, CaseIterable, Identifiable {
     func attachSelected() {
         let ids = selectedRemote.subtracting(attached)
         guard !ids.isEmpty else { record("Choose a remote device first"); return }
+        let selectedDevices = remoteDevices.filter { ids.contains($0.busID) }
+        let audioDevices = selectedDevices.filter { remoteDeviceTypes[$0.busID] == "Audio" || $0.typeName == "Audio" }
+        if !audioDevices.isEmpty {
+            guard audioDevices.count == 1, selectedDevices.count == 1, let audioDevice = audioDevices.first else {
+                record("Select an audio device by itself; it uses the virtual HAL audio route.")
+                return
+            }
+            selectedRemote.remove(audioDevice.busID)
+            startSystemAudio(to: audioDevice)
+            return
+        }
         isBusy = true
         let address = serverAddress
         let list = ids.sorted().joined(separator: ",")
@@ -899,12 +1237,117 @@ enum Page: String, CaseIterable, Identifiable {
 
     func detachAll() {
         isBusy = true
+        let stoppingAudio = audioBusID != nil
+        audioMonitor?.invalidate()
+        audioMonitor = nil
         Task.detached { [weak self] in
             let pointer = USBIPDetach()
             var error: String?
             if let pointer { defer { USBIPFree(pointer) }; error = (try? JSONDecoder().decode(EngineReply.self, from: Data(String(cString: pointer).utf8)))?.error }
+            if stoppingAudio {
+                do { try AdminAudioHAL.uninstallFromSystem() }
+                catch let failure { error = "HAL removal failed: \(failure.localizedDescription)" }
+                AdminAudioHAL.restoreDefaultOutput()
+            }
             let finalError = error
-            await MainActor.run { [weak self] in self?.attached.removeAll(); self?.record(finalError ?? "All remote devices detached"); self?.isBusy = false }
+            await MainActor.run { [weak self] in
+                self?.attached.removeAll()
+                if self?.audioBusID != nil {
+                    self?.audioBusID = nil
+                    AdminAudioHAL.restoreDefaultOutput()
+                }
+                self?.record(finalError ?? "All remote devices detached")
+                self?.isBusy = false
+            }
+        }
+    }
+
+    func startSystemAudio(to device: RemoteDevice) {
+        guard !audioStarting, audioBusID == nil else { return }
+        audioStarting = true
+        audioError = nil
+        let address = serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        record("ATTACH_BEGIN server=\(address) busID=\(device.busID) transport=virtual-audio")
+        record("ATTACH_AUDIO_BEGIN busID=\(device.busID); preparing the HAL audio route")
+        record("Preparing MacUSBIP virtual output and USB audio stream…")
+        Task.detached { [weak self] in
+            do {
+                try AdminAudioHAL.installFromBundle()
+                let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AudioReply, Error>) in
+                    DispatchQueue.global().async {
+                        guard let pointer = address.withCString({ host in device.busID.withCString { USBIPAudioStart(host, $0) } }) else {
+                            continuation.resume(throwing: NSError(domain: "USBIPAudio", code: 5, userInfo: [NSLocalizedDescriptionKey: "USB/IP audio engine did not respond."]))
+                            return
+                        }
+                        defer { USBIPFree(pointer) }
+                        do {
+                            let response = try JSONDecoder().decode(AudioReply.self, from: Data(String(cString: pointer).utf8))
+                            if let error = response.error { throw NSError(domain: "USBIPAudio", code: 6, userInfo: [NSLocalizedDescriptionKey: error]) }
+                            continuation.resume(returning: response)
+                        } catch { continuation.resume(throwing: error) }
+                    }
+                }
+                await MainActor.run { [weak self] in
+                    self?.audioBusID = device.busID
+                    self?.attached.insert(device.busID)
+                    self?.audioStarting = false
+                    self?.monitorAudioStream()
+                    self?.record("ATTACH_READY busID=\(device.busID) transport=virtual-audio; system audio is streaming at 48 kHz.")
+                    if let direction = result.direction { self?.record(direction) }
+                }
+            } catch {
+                try? AdminAudioHAL.uninstallFromSystem()
+                AdminAudioHAL.restoreDefaultOutput()
+                await MainActor.run { [weak self] in
+                    self?.audioStarting = false
+                    self?.audioError = error.localizedDescription
+                    self?.record("USB audio setup failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func stopSystemAudio() {
+        guard audioBusID != nil else { return }
+        let detachedBusID = audioBusID
+        audioStarting = true
+        audioMonitor?.invalidate()
+        audioMonitor = nil
+        Task.detached { [weak self] in
+            let pointer = USBIPAudioStop()
+            let error: String?
+            if let pointer {
+                defer { USBIPFree(pointer) }
+                error = (try? JSONDecoder().decode(AudioReply.self, from: Data(String(cString: pointer).utf8)))?.error
+            } else { error = "USB/IP audio engine did not respond." }
+            var removalError: String?
+            do { try AdminAudioHAL.uninstallFromSystem() }
+            catch { removalError = "HAL removal failed: \(error.localizedDescription)" }
+            AdminAudioHAL.restoreDefaultOutput()
+            let finalError = error
+            let finalRemovalError = removalError
+            await MainActor.run { [weak self] in
+                self?.audioBusID = nil
+                if let detachedBusID { self?.attached.remove(detachedBusID) }
+                self?.audioStarting = false
+                self?.audioError = finalError ?? finalRemovalError
+                self?.record(finalRemovalError ?? finalError ?? "DETACH_READY busID=\(detachedBusID ?? "unknown") transport=virtual-audio; the prior audio outputs were restored.")
+            }
+        }
+    }
+
+    private func monitorAudioStream() {
+        audioMonitor?.invalidate()
+        audioMonitor = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.audioBusID != nil, let pointer = USBIPAudioStatus() else { return }
+                defer { USBIPFree(pointer) }
+                guard let reply = try? JSONDecoder().decode(AudioReply.self, from: Data(String(cString: pointer).utf8)),
+                      reply.running == false, reply.starting == false,
+                      let failure = reply.error, !failure.isEmpty else { return }
+                self.record("USB audio stream ended: \(failure). Restoring audio output and cleaning up the temporary HAL driver.")
+                self.stopSystemAudio()
+            }
         }
     }
 }
@@ -955,7 +1398,7 @@ enum Page: String, CaseIterable, Identifiable {
         func detach() -> String {
             take(USBIPDetach()) ?? #"{"error":"detach API returned no response"}"#
         }
-        func waitForSignal(_ shutdown: @escaping () -> Void) -> Never {
+        func waitForSignal(_ shutdown: @escaping () -> Void, monitor: ((inout UInt64?, inout UInt64?) -> Bool)? = nil) -> Never {
             signal(SIGINT, SIG_IGN)
             signal(SIGTERM, SIG_IGN)
             let lock = NSLock()
@@ -973,6 +1416,19 @@ enum Page: String, CaseIterable, Identifiable {
             terminate.setEventHandler(handler: handler)
             interrupt.resume()
             terminate.resume()
+            if let monitor {
+                DispatchQueue.global().async {
+                    var lastPackets: UInt64?
+                    var lastBytes: UInt64?
+                    while true {
+                        Thread.sleep(forTimeInterval: 1)
+                        if monitor(&lastPackets, &lastBytes) {
+                            handler()
+                            return
+                        }
+                    }
+                }
+            }
             dispatchMain()
         }
         func usage() -> String {
@@ -994,6 +1450,9 @@ enum Page: String, CaseIterable, Identifiable {
               USBIPMac --usbip-cli list <server:port> [--debug]
               USBIPMac --usbip-cli inspect <server:port> <busID> [--debug]
               USBIPMac --usbip-cli attach <server:port> <busID[,busID...]> [--debug]
+              USBIPMac --usbip-cli audio-start <server:port> <busID> [--debug]
+              USBIPMac --usbip-cli audio-stop
+              USBIPMac --usbip-cli audio-status
             Attach, serve, and control stay active until Ctrl+C; attach then detaches cleanly.
             """
         }
@@ -1308,6 +1767,70 @@ enum Page: String, CaseIterable, Identifiable {
                 write(result)
                 Darwin.exit(errorText(result) == nil ? 0 : 1)
             }
+        case "audio-start":
+            guard args.count == 3 else { write(usage()); return 2 }
+            do { try AdminAudioHAL.installFromBundle() }
+            catch {
+                try? AdminAudioHAL.uninstallFromSystem()
+                AdminAudioHAL.restoreDefaultOutput()
+                write("AUDIO_SETUP_FAILED: \(diagnosticDescription(error))")
+                return 1
+            }
+            let response = args[1].withCString { server in args[2].withCString { USBIPAudioStart(server, $0) } }
+            guard let value = take(response) else {
+                try? AdminAudioHAL.uninstallFromSystem()
+                AdminAudioHAL.restoreDefaultOutput()
+                write(#"{"error":"audio start API returned no response"}"#)
+                return 1
+            }
+            write(value)
+            if let error = errorText(value) {
+                write("AUDIO_START_FAILED: \(error)")
+                try? AdminAudioHAL.uninstallFromSystem()
+                AdminAudioHAL.restoreDefaultOutput()
+                return 1
+            }
+            write("ATTACH_READY: busID=\(args[2]) transport=virtual-audio; system output routes to USB/IP isochronous OUT")
+            write("AUDIO_STREAM_READY: press Ctrl+C to detach")
+            waitForSignal {
+                write("DETACH_BEGIN busID=\(args[2]) transport=virtual-audio")
+                let result = take(USBIPAudioStop()) ?? #"{"error":"audio stop API returned no response"}"#
+                try? AdminAudioHAL.uninstallFromSystem()
+                AdminAudioHAL.restoreDefaultOutput()
+                write(result)
+                write(errorText(result) == nil ? "DETACH_READY busID=\(args[2]) transport=virtual-audio" : "DETACH_FAILED busID=\(args[2]) transport=virtual-audio")
+                Darwin.exit(errorText(result) == nil ? 0 : 1)
+            } monitor: { lastPackets, lastBytes in
+                guard let statusText = take(USBIPAudioStatus()),
+                      let statusData = statusText.data(using: .utf8),
+                      let status = try? JSONSerialization.jsonObject(with: statusData) as? [String: Any] else {
+                    write("AUDIO_STREAM_STATUS_ERROR: status API returned invalid JSON")
+                    return false
+                }
+                let packets = status["packets"] as? UInt64 ?? 0
+                let bytes = status["bytes"] as? UInt64 ?? 0
+                if status["running"] as? Bool == true {
+                    if packets != lastPackets || bytes != lastBytes {
+                        write("AUDIO_STREAM_PROGRESS packets=\(packets) bytes=\(bytes)")
+                        lastPackets = packets
+                        lastBytes = bytes
+                    }
+                    return false
+                }
+                let error = status["error"] as? String ?? "stream stopped without an error message"
+                if error.isEmpty { return false }
+                write("AUDIO_STREAM_FAILED packets=\(packets) bytes=\(bytes) error=\(error)")
+                return true
+            }
+        case "audio-stop":
+            let value = take(USBIPAudioStop()) ?? #"{"error":"audio stop API returned no response"}"#
+            try? AdminAudioHAL.uninstallFromSystem()
+            AdminAudioHAL.restoreDefaultOutput()
+            write(value)
+            return errorText(value) == nil ? 0 : 1
+        case "audio-status":
+            write(take(USBIPAudioStatus()) ?? #"{"error":"audio status API returned no response"}"#)
+            return 0
         default:
             write(usage())
             return 2
@@ -1342,7 +1865,7 @@ enum Page: String, CaseIterable, Identifiable {
             .onAppear {
                 if !didCheckSystemSetup {
                     didCheckSystemSetup = true
-                    showSystemSetup = AdminUSBIPServer.authorizationState != "enabled"
+                    showSystemSetup = AdminUSBIPServer.authorizationState != "installed"
                 }
             }
         }
@@ -1367,7 +1890,7 @@ enum Page: String, CaseIterable, Identifiable {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Text("To share USB devices that macOS currently uses, enable the USB/IP privileged helper in Login Items & Extensions. macOS will ask you to approve it there.")
+            Text("The signed installer places a root helper in the system. Starting or stopping it asks for your Mac administrator password in a macOS dialog.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Not now") { showSystemSetup = false }
@@ -1376,7 +1899,7 @@ enum Page: String, CaseIterable, Identifiable {
                 Button("Setup System") {
                     do {
                         try AdminUSBIPServer.requestSetup()
-                        model.status = "Approve USB/IP Server in Login Items & Extensions, then return here."
+                        model.status = "USB/IP system helper is ready. Press Start server to launch it."
                     } catch {
                         model.status = "System setup failed: \(error.localizedDescription)"
                     }
@@ -1462,9 +1985,30 @@ enum Page: String, CaseIterable, Identifiable {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if let audioBusID = model.audioBusID {
+                            HStack(spacing: 12) {
+                                Image(systemName: "waveform").foregroundStyle(.green)
+                                Text("Attached · \(model.remoteDeviceNames[audioBusID] ?? audioBusID) · System audio via HAL")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                Button("Stop audio") { model.stopSystemAudio() }.buttonStyle(.bordered).disabled(model.audioStarting)
+                            }.padding(12).background(.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                        }
                         ForEach(model.remoteDevices) { device in
-                            deviceRow(symbol: "externaldrive.connected.to.line.below", title: model.remoteDeviceNames[device.busID] ?? device.title, subtitle: "\(device.typeName)  ·  USB \(device.identifier)  ·  \(device.busID)", trailing: {
+                            let deviceType = model.remoteDeviceTypes[device.busID] ?? device.typeName
+                            deviceRow(symbol: deviceType == "Audio" ? "waveform" : "externaldrive.connected.to.line.below", title: model.remoteDeviceNames[device.busID] ?? device.title, subtitle: "\(deviceType)  ·  USB \(device.identifier)  ·  \(device.busID)", trailing: {
                                 HStack(spacing: 10) {
+                                    if deviceType == "Audio" {
+                                        Button {
+                                            model.startSystemAudio(to: device)
+                                        } label: {
+                                            if model.audioStarting && model.audioBusID == nil { ProgressView().controlSize(.small) }
+                                            else { Label("System audio", systemImage: "waveform") }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .help("Install the virtual Core Audio output if needed, select it automatically, and stream PCM to this USB device")
+                                        .disabled(model.audioStarting || model.audioBusID != nil || model.isBusy)
+                                    }
                                     Button {
                                         model.identifyRemote(device)
                                     } label: {
@@ -1488,7 +2032,7 @@ enum Page: String, CaseIterable, Identifiable {
             }
             HStack {
                 Button("Attach selected") { model.attachSelected() }.buttonStyle(.borderedProminent).disabled(model.isBusy || model.selectedRemote.subtracting(model.attached).isEmpty)
-                Button("Detach all") { model.detachAll() }.buttonStyle(.bordered).disabled(model.isBusy || model.attached.isEmpty)
+                Button("Detach all") { model.detachAll() }.buttonStyle(.bordered).disabled(model.isBusy || (model.attached.isEmpty && model.audioBusID == nil))
                 Spacer(); Text("\(model.attached.count) attached").font(.callout).foregroundStyle(.secondary)
             }
             statusLine
@@ -1505,7 +2049,7 @@ enum Page: String, CaseIterable, Identifiable {
                     .frame(width: 48, height: 48).background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
                 VStack(alignment: .leading, spacing: 3) { Text(model.isSharing ? "Server is running" : "Server is stopped").font(.headline); Text(model.isSharing ? "Available devices marked Shared are listed on your local network." : "Sharing is opt-in. Only devices you mark Shared are listed.").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                if AdminUSBIPServer.authorizationState != "enabled" {
+                if AdminUSBIPServer.authorizationState != "installed" {
                     Button("Setup System") {
                         do { try AdminUSBIPServer.requestSetup() }
                         catch { model.status = "Setup required: \(error.localizedDescription)" }

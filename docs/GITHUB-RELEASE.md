@@ -1,19 +1,16 @@
-# GitHub repository and release metadata
+# Release checklist
 
-## Repository
+For a public MacUSBIP release:
 
-- **Title:** MacUSBIP - Usb/IP client for MacOS
-- **Repository:** [tarekwasfy01/MacUSBIP](https://github.com/tarekwasfy01/MacUSBIP)
-- **Description:** Native macOS USB/IP client and server for sharing USB devices over a trusted LAN.
-- **Topics:** macos, usbip, usb, hid, swift, golang
-- **License:** BSD-2-Clause for original code; third-party components retain their upstream licenses.
+1. Update the version in Package/mac/Info.plist and record changes in CHANGELOG.md.
+2. Run Go unit tests and the hardware smoke tests described in docs/TESTED-HARDWARE.md.
+3. Build the universal app and HAL plugin for arm64 and x86_64.
+4. Sign nested code and the app with Developer ID Application; embed only the authorized distribution profile.
+5. Notarize and staple the app ZIP.
+6. Build the PKG with Developer ID Installer; notarize and staple it.
+7. Validate both signatures and Gatekeeper assessments.
+8. Generate SHA-256 checksums.
+9. Create a Git tag and release notes matching the exact artifacts. Upload the notarized PKG, app ZIP, checksum file, and current source archive.
+10. Verify the release page, asset names, download links, and checksums from GitHub after publication.
 
-## Published alpha
-
-- **Tag:** `v0.1.32-alpha.1`
-- **Release:** https://github.com/tarekwasfy01/MacUSBIP/releases/tag/v0.1.32-alpha.1
-- **Installer:** Developer ID signed and notarized universal PKG. Its stapled ticket was validated with `xcrun stapler validate`.
-- **Source:** Current source archive attached to the GitHub release.
-- **Checksums:** `SHA256SUMS.txt` is attached to the release.
-
-The standalone app ZIP is intentionally omitted. HID attach has been demonstrated on two development Macs; a clean-machine test remains outstanding. USB mass storage, audio, and isochronous transfers are unsupported. Never publish the separate development provisioning profile.
+Never include development profiles, signing certificates, private keys, temporary test bundles, local logs, or build caches.

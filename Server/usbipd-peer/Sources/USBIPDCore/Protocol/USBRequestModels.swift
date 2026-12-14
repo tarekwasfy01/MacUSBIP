@@ -69,6 +69,7 @@ public struct USBRequestBlock {
 
     /// Polling interval for interrupt transfers
     public let interval: UInt32
+    public let isochronousPackets: [USBIPIsochronousPacket]
 
     public init(
         seqnum: UInt32,
@@ -83,7 +84,8 @@ public struct USBRequestBlock {
         timeout: UInt32 = 5000,
         startFrame: UInt32 = 0,
         numberOfPackets: UInt32 = 0,
-        interval: UInt32 = 0
+        interval: UInt32 = 0,
+        isochronousPackets: [USBIPIsochronousPacket] = []
     ) {
         self.seqnum = seqnum
         self.devid = devid
@@ -98,6 +100,7 @@ public struct USBRequestBlock {
         self.startFrame = startFrame
         self.numberOfPackets = numberOfPackets
         self.interval = interval
+        self.isochronousPackets = isochronousPackets
     }
 }
 
@@ -120,6 +123,7 @@ public struct USBTransferResult {
 
     /// Start frame for isochronous transfers
     public let startFrame: UInt32
+    public let isochronousPackets: [USBIPIsochronousPacket]
 
     public init(
         status: USBStatus,
@@ -127,7 +131,8 @@ public struct USBTransferResult {
         errorCount: UInt32 = 0,
         data: Data? = nil,
         completionTime: TimeInterval = Date().timeIntervalSince1970,
-        startFrame: UInt32 = 0
+        startFrame: UInt32 = 0,
+        isochronousPackets: [USBIPIsochronousPacket] = []
     ) {
         self.status = status
         self.actualLength = actualLength
@@ -135,6 +140,7 @@ public struct USBTransferResult {
         self.data = data
         self.completionTime = completionTime
         self.startFrame = startFrame
+        self.isochronousPackets = isochronousPackets
     }
 }
 

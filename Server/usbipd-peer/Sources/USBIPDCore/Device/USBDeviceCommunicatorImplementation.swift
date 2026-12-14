@@ -186,8 +186,13 @@ public class USBDeviceCommunicatorImplementation: USBDeviceCommunicator, @unchec
         _ = try validateDeviceClaim(device: device)
         try validateRequest(request, expectedType: .control)
 
-        // Get the USB interface (using interface 0 as default for now)
-        let interface = try getInterface(for: device, interfaceNumber: 0)
+        // Interface/class requests and SET_INTERFACE must use the interface
+        // encoded by wIndex. AudioStreaming commonly lives on interface 1+.
+        let setup = request.setupPacket ?? Data()
+        let recipient = setup.count >= 1 ? setup[0] & 0x1f : 0
+        let controlRequest = setup.count >= 2 ? setup[1] : 0
+        let interfaceNumber: UInt8 = setup.count >= 6 && (recipient == 1 || controlRequest == 11) ? setup[4] : 0
+        let interface = try getInterface(for: device, interfaceNumber: interfaceNumber)
 
         logger.debug("Executing control transfer for device \(device.busID)-\(device.deviceID), endpoint \(request.endpoint)")
 
@@ -198,7 +203,7 @@ public class USBDeviceCommunicatorImplementation: USBDeviceCommunicator, @unchec
             transferBuffer: request.transferBuffer,
             timeout: request.timeout
         )
-        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: 0)
+        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: interfaceNumber)
         return result
     }
 
@@ -222,19 +227,19 @@ public class USBDeviceCommunicatorImplementation: USBDeviceCommunicator, @unchec
         _ = try validateDeviceClaim(device: device)
         try validateRequest(request, expectedType: .bulk)
 
-        // Get the USB interface (using interface 0 as default for now)
-        let interface = try getInterface(for: device, interfaceNumber: 0)
+        let endpointAddress = endpointAddress(for: request)
+        let (interfaceNumber, interface) = try getInterface(for: device, endpointAddress: endpointAddress)
 
         logger.debug("Executing bulk transfer for device \(device.busID)-\(device.deviceID), endpoint \(request.endpoint)")
 
         // Execute bulk transfer through IOKit interface
         let result = try await interface.executeBulkTransfer(
-            endpoint: endpointAddress(for: request),
+            endpoint: endpointAddress,
             data: request.transferBuffer,
             bufferLength: request.bufferLength,
             timeout: request.timeout
         )
-        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: 0)
+        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: interfaceNumber)
         return result
     }
 
@@ -243,19 +248,19 @@ public class USBDeviceCommunicatorImplementation: USBDeviceCommunicator, @unchec
         _ = try validateDeviceClaim(device: device)
         try validateRequest(request, expectedType: .interrupt)
 
-        // Get the USB interface (using interface 0 as default for now)
-        let interface = try getInterface(for: device, interfaceNumber: 0)
+        let endpointAddress = endpointAddress(for: request)
+        let (interfaceNumber, interface) = try getInterface(for: device, endpointAddress: endpointAddress)
 
         logger.debug("Executing interrupt transfer for device \(device.busID)-\(device.deviceID), endpoint \(request.endpoint)")
 
         // Execute interrupt transfer through IOKit interface
         let result = try await interface.executeInterruptTransfer(
-            endpoint: endpointAddress(for: request),
+            endpoint: endpointAddress,
             data: request.transferBuffer,
             bufferLength: request.bufferLength,
             timeout: request.timeout
         )
-        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: 0)
+        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: interfaceNumber)
         return result
     }
 
@@ -263,22 +268,48 @@ public class USBDeviceCommunicatorImplementation: USBDeviceCommunicator, @unchec
         // Validate device claim and request type
         _ = try validateDeviceClaim(device: device)
         try validateRequest(request, expectedType: .isochronous)
+        guard !request.isochronousPackets.isEmpty,
+              request.isochronousPackets.count == Int(request.numberOfPackets),
+              request.numberOfPackets <= 1024 else {
+            throw USBRequestError.invalidParameters
+        }
+        var nextOffset: UInt64 = 0
+        for packet in request.isochronousPackets {
+            guard packet.length > 0, UInt64(packet.offset) == nextOffset else {
+                throw USBRequestError.invalidParameters
+            }
+            nextOffset += UInt64(packet.length)
+        }
+        guard nextOffset == UInt64(request.bufferLength) else {
+            throw USBRequestError.invalidParameters
+        }
 
-        // Get the USB interface (using interface 0 as default for now)
-        let interface = try getInterface(for: device, interfaceNumber: 0)
+        let endpointAddress = endpointAddress(for: request)
+        let (interfaceNumber, interface) = try getInterface(for: device, endpointAddress: endpointAddress)
 
         logger.debug("Executing isochronous transfer for device \(device.busID)-\(device.deviceID), endpoint \(request.endpoint)")
 
         // Execute isochronous transfer through IOKit interface
         let result = try await interface.executeIsochronousTransfer(
-            endpoint: endpointAddress(for: request),
+            endpoint: endpointAddress,
             data: request.transferBuffer,
             bufferLength: request.bufferLength,
             startFrame: request.startFrame,
-            numberOfPackets: max(request.numberOfPackets, 1)
+            numberOfPackets: request.numberOfPackets,
+            packetLengths: request.isochronousPackets.map(\.length)
         )
-        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: 0)
-        return result
+        discardInterfaceIfDeviceGone(result, device: device, interfaceNumber: interfaceNumber)
+        var remaining = result.actualLength
+        let completedPackets = request.isochronousPackets.map { packet -> USBIPIsochronousPacket in
+            let actual = min(packet.length, remaining)
+            remaining -= actual
+            return USBIPIsochronousPacket(offset: packet.offset, length: packet.length,
+                                          actualLength: actual, status: result.status.rawValue)
+        }
+        return USBTransferResult(status: result.status, actualLength: result.actualLength,
+                                 errorCount: result.errorCount, data: result.data,
+                                 completionTime: result.completionTime, startFrame: result.startFrame,
+                                 isochronousPackets: completedPackets)
     }
 
     // MARK: - Helper Methods
@@ -360,6 +391,18 @@ public class USBDeviceCommunicatorImplementation: USBDeviceCommunicator, @unchec
         }
 
         return interface
+    }
+
+    private func getInterface(for device: USBDevice, endpointAddress: UInt8) throws -> (UInt8, IOKitUSBInterface) {
+        let deviceKey = deviceIdentifier(for: device)
+        interfaceLock.lock()
+        defer { interfaceLock.unlock() }
+        guard let deviceInterfaces = activeInterfaces[deviceKey] else { throw USBRequestError.deviceNotAvailable }
+        for number in deviceInterfaces.keys.sorted() {
+            guard let interface = deviceInterfaces[number], interface.transferType(for: endpointAddress) != nil else { continue }
+            return (number, interface)
+        }
+        throw USBRequestError.endpointNotFound(endpointAddress)
     }
 
     /// Whether a transfer result means the cached interface can no longer be used.

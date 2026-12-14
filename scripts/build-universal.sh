@@ -16,9 +16,15 @@ for ARCH in x86_64 arm64; do
   ditto "$ROOT/build/USBIP Client.app" "$BASE/$ARCH.app"
 done
 ditto "$BASE/arm64.app" "$TEMP"
+HAL_DRIVER="Contents/Resources/MacUSBIPAudio.driver/Contents/MacOS/MacUSBIPAudio"
+lipo -create "$BASE/x86_64.app/$HAL_DRIVER" "$BASE/arm64.app/$HAL_DRIVER" -output "$TEMP/$HAL_DRIVER"
+lipo "$TEMP/$HAL_DRIVER" -verify_arch x86_64 arm64
+codesign --force --sign - --timestamp=none "$TEMP/Contents/Resources/MacUSBIPAudio.driver"
 for RELATIVE in \
   Contents/MacOS/USBIPMac \
   Contents/Library/Helpers/USBIPMacServer \
+  Contents/Library/Helpers/libCommon.dylib \
+  Contents/Library/Helpers/libUSBIPDCore.dylib \
   Contents/Frameworks/libUSBIPMac.dylib \
   Contents/Frameworks/libCommon.dylib \
   Contents/Frameworks/libUSBIPDCore.dylib; do
@@ -34,13 +40,18 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     if [[ ! -f "$SIGN_PROFILE" ]]; then echo "SIGN_PROFILE does not exist: $SIGN_PROFILE" >&2; exit 2; fi
     cp "$SIGN_PROFILE" "$TEMP/Contents/embedded.provisionprofile"
   fi
-  for RELATIVE in Contents/Frameworks/libCommon.dylib Contents/Frameworks/libUSBIPDCore.dylib Contents/Frameworks/libUSBIPMac.dylib Contents/Library/Helpers/USBIPMacServer Contents/MacOS/USBIPMac; do
+  for RELATIVE in Contents/Frameworks/libCommon.dylib Contents/Frameworks/libUSBIPDCore.dylib Contents/Frameworks/libUSBIPMac.dylib Contents/Library/Helpers/libCommon.dylib Contents/Library/Helpers/libUSBIPDCore.dylib Contents/Library/Helpers/USBIPMacServer Contents/MacOS/USBIPMac; do
     if [[ -n "${SIGN_PROFILE:-}" ]]; then
       codesign "${SIGN_ARGS[@]}" --options runtime "$TEMP/$RELATIVE"
     else
       codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP/$RELATIVE"
     fi
   done
+  if [[ -n "${SIGN_PROFILE:-}" ]]; then
+    codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP/Contents/Resources/MacUSBIPAudio.driver"
+  else
+    codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP/Contents/Resources/MacUSBIPAudio.driver"
+  fi
   if [[ -n "${SIGN_PROFILE:-}" ]]; then
     codesign "${SIGN_ARGS[@]}" --options runtime --generate-entitlement-der --entitlements "$ROOT/Package/mac/USBHostController.entitlements" "$TEMP"
   else

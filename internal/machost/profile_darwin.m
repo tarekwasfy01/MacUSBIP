@@ -37,7 +37,11 @@ static BOOL fail(NSError **error, NSString *message) {
    if([settings containsObject:alternate]){valid=NO;break;}
    [settings addObject:alternate];current=c[off+2];currentAlt=c[off+3];expected=c[off+4];found=0;
   }else if(c[off+1]==5){
-   if(current<0||n!=7){valid=NO;break;}
+   // UAC1 audio endpoints may append bRefresh and bSynchAddress to the
+   // standard seven-byte endpoint descriptor. Preserve the full configuration
+   // descriptor, while exposing the standard fields to the USB host endpoint
+   // state machine, which consumes a seven-byte endpoint descriptor.
+   if(current<0||(n!=7&&n!=9)){valid=NO;break;}
    uint8_t address=c[off+2],type=c[off+3]&3;uint16_t packet=le16(c+off+4);
    NSNumber *key=@(address),*owner=addressOwners[key];
    if((address&0x70)||(address&&!(address&0xf))||(owner&&owner.unsignedCharValue!=(uint8_t)current)){valid=NO;break;}
@@ -60,7 +64,15 @@ static BOOL fail(NSError **error, NSString *message) {
     else if(!(packet&0x7ff)||(packet&0x7ff)>64||packet&0xf800||!c[off+6]){valid=NO;break;}
    }
    else {valid=NO;break;}
-   addressOwners[key]=@(current);[endpointKeys addObject:@(endpointKey)];[eps addObject:[NSData dataWithBytes:c+off length:7]];found++;
+   addressOwners[key]=@(current);[endpointKeys addObject:@(endpointKey)];
+   // Normalize UAC1's 9-byte endpoint descriptor to the seven-byte standard
+   // form consumed by IOUSBHostCIEndpointStateMachine. The extra bRefresh and
+   // bSynchAddress fields remain intact in _configurationDescriptor; keeping
+   // bLength=9 here while truncating the NSData to 7 makes the device registry
+   // reject valid M4 bulk endpoints.
+   NSMutableData *standardEndpoint=[NSMutableData dataWithBytes:c+off length:7];
+   ((uint8_t *)standardEndpoint.mutableBytes)[0]=7;
+   [eps addObject:standardEndpoint];found++;
   }
   off+=n;
  }

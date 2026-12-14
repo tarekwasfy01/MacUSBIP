@@ -23,4 +23,5 @@ swiftc -sdk "$SDK" -target "$TARGET" -swift-version 5 -module-cache-path "$CACHE
   -framework IOKit -framework IOUSBHost -framework Network -framework Security \
   -emit-library -emit-module -module-name USBIPDCore "${CORE_SOURCES[@]}" "$OBJC_OBJECT" \
   -emit-module-path "$MODULES/USBIPDCore.swiftmodule" -o "$LIBRARIES/libUSBIPDCore.dylib" \
-  -Xlinker -install_name -Xlinker @rpath/libUSBIPDCore.dylib
+  -Xlinker -install_name -Xlinker @rpath/libUSBIPDCore.dylib \
+  -Xlinker -rpath -Xlinker @loader_path

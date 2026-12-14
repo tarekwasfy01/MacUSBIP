@@ -135,6 +135,7 @@ func (s *runtimeState) queueTask(fn func()) bool {
 }
 
 func (s *runtimeState) endpointReady(endpoint uint8, generation uint64) {
+	endpointBecameActive := false
 	s.mu.Lock()
 	if s.closed || s.stopped || s.native == nil || s.registry == nil || s.pendingCommands[endpoint] != 0 || s.devicePaused || s.deviceTransition {
 		s.mu.Unlock()
@@ -198,12 +199,17 @@ func (s *runtimeState) endpointReady(endpoint uint8, generation uint64) {
 	if endpoint != 0 {
 		s.mu.Lock()
 		if !s.closed && !s.stopped && s.generations[endpoint] == generation && s.workers[endpoint] == worker {
-			s.activeEndpoint[endpoint] = true
+			if !s.activeEndpoint[endpoint] {
+				s.activeEndpoint[endpoint] = true
+				endpointBecameActive = true
+			}
 		}
 		s.mu.Unlock()
-		select {
-		case s.endpointChanged <- struct{}{}:
-		default:
+		if endpointBecameActive {
+			select {
+			case s.endpointChanged <- struct{}{}:
+			default:
+			}
 		}
 	}
 }

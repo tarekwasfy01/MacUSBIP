@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+
+TARGET="${3:-/}"
+APP="$TARGET/Applications/USBIP Client.app"
+if [ ! -d "$APP" ]; then
+  APP="$TARGET/Applications/USBIP Client Universal.app"
+fi
+HELPER_SOURCE="$APP/Contents/Library/Helpers/USBIPMacServer"
+COMMON_SOURCE="$APP/Contents/Library/Helpers/libCommon.dylib"
+CORE_SOURCE="$APP/Contents/Library/Helpers/libUSBIPDCore.dylib"
+PLIST_SOURCE="$APP/Contents/Library/LaunchDaemons/com.tarekwqasfy.usbip.rootserver.plist"
+PLIST="$TARGET/Library/LaunchDaemons/com.tarekwqasfy.usbip.rootserver.plist"
+OLD_PLIST="$TARGET/Library/LaunchDaemons/com.tarekwqasfy.usbip.server.plist"
+OLD_LABEL="com.tarekwqasfy.usbip.server"
+LEGACY_LABEL="com.tarekwasfy01.usbip.server"
+LEGACY_PLIST="$TARGET/Library/LaunchDaemons/$LEGACY_LABEL.plist"
+
+if [ ! -x "$HELPER_SOURCE" ] || [ ! -f "$COMMON_SOURCE" ] || [ ! -f "$CORE_SOURCE" ] || [ ! -f "$PLIST_SOURCE" ]; then
+  echo "MacUSBIP postinstall: signed daemon payload is missing" >&2
+  exit 1
+fi
+
+# Migrate away from SMAppService: macOS 26's background task manager reports a
+# fatal path-resolution error for this nested daemon on this machine. The
+# installer now places a signed helper and a conventional system LaunchDaemon.
+LEGACY_HELPER_DIR="$TARGET/Library/Application Support/USBIPMac"
+if [ "$TARGET" = "/" ]; then
+  if [ -f "$OLD_PLIST" ]; then
+    /bin/launchctl bootout system "$OLD_PLIST" >/dev/null 2>&1 || \
+      /bin/launchctl bootout "system/$OLD_LABEL" >/dev/null 2>&1 || true
+  fi
+  if [ -f "$LEGACY_PLIST" ]; then
+    /bin/launchctl bootout system "$LEGACY_PLIST" >/dev/null 2>&1 || \
+      /bin/launchctl bootout "system/$LEGACY_LABEL" >/dev/null 2>&1 || true
+  fi
+fi
+/bin/rm -f "$OLD_PLIST" "$LEGACY_PLIST"
+/bin/mkdir -p "$LEGACY_HELPER_DIR" "$TARGET/Library/LaunchDaemons"
+/bin/cp -f "$HELPER_SOURCE" "$LEGACY_HELPER_DIR/USBIPMacServer"
+/bin/cp -f "$COMMON_SOURCE" "$LEGACY_HELPER_DIR/libCommon.dylib"
+/bin/cp -f "$CORE_SOURCE" "$LEGACY_HELPER_DIR/libUSBIPDCore.dylib"
+/usr/sbin/chown root:wheel "$LEGACY_HELPER_DIR/USBIPMacServer" "$LEGACY_HELPER_DIR/libCommon.dylib" "$LEGACY_HELPER_DIR/libUSBIPDCore.dylib"
+/bin/chmod 755 "$LEGACY_HELPER_DIR/USBIPMacServer"
+/bin/chmod 644 "$LEGACY_HELPER_DIR/libCommon.dylib" "$LEGACY_HELPER_DIR/libUSBIPDCore.dylib"
+/bin/cp -f "$PLIST_SOURCE" "$PLIST"
+/usr/sbin/chown root:wheel "$PLIST"
+/bin/chmod 644 "$PLIST"
+
+CONSOLE_USER=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
+case "$CONSOLE_USER" in
+  ""|root|loginwindow) ;;
+  *)
+    USER_HOME=$(/usr/bin/dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')
+    if [ -n "$USER_HOME" ]; then
+      USER_SUPPORT="$USER_HOME/Library/Application Support/USBIPMac"
+      /bin/mkdir -p "$USER_SUPPORT"
+      if [ ! -s "$USER_SUPPORT/server-port" ]; then
+        /usr/bin/printf '3240\n' > "$USER_SUPPORT/server-port"
+      fi
+      /usr/sbin/chown -R "$CONSOLE_USER":staff "$USER_SUPPORT"
+    fi
+    ;;
+esac
+
+if [ "$TARGET" = "/" ]; then
+  /bin/launchctl bootout "system/$(/usr/libexec/PlistBuddy -c 'Print :Label' "$PLIST")" >/dev/null 2>&1 || true
+  # PackageKit's script sandbox can reject launchctl bootstrap with EIO even
+  # though the signed helper and plist installed correctly. Do not roll back an
+  # otherwise valid app update; the GUI's Start Server action bootstraps the
+  # installed plist through its administrator authorization path.
+  if ! /bin/launchctl bootstrap system "$PLIST"; then
+    echo "MacUSBIP postinstall: launchd bootstrap deferred; start USB/IP from the app."
+  fi
+fi
+
+exit 0

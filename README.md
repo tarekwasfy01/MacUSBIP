@@ -1,66 +1,85 @@
-# MacUSBIP — USB/IP client for macOS
+# MacUSBIP — USB/IP for macOS
+
+**Mac-to-Mac USB/IP with working USB audio transport through a Core Audio HAL plugin.** MacUSBIP shares USB devices from one Mac and attaches them on another. The tested audio path uses a temporary virtual Core Audio device to bridge PCM to and from USB/IP isochronous transfers. A MOTU M4 has been tested with four input and four output channels at 48 kHz.
+
+> Many macOS USB/IP clients document USB audio and other isochronous devices as unsupported; for example, [usbip-macos lists isochronous devices as a limitation](https://github.com/karstx/usbip-macos#limitations). MacUSBIP adds an end-to-end HAL audio bridge for the tested MOTU M4 path. The HAL plugin exposes virtual speakers and a virtual microphone on the receiving Mac; USB/IP carries audio in both directions to the remote USB audio device.
 
 ## Download
-https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.32-alpha.1/MacUSBIP-0.1.32.pkg
 
-## Info
+The current notarized universal release is [MacUSBIP 0.1.49](https://github.com/tarekwasfy01/MacUSBIP/releases/tag/v0.1.49).
 
-MacUSBIP is a native macOS app for discovering USB/IP servers on a local network and attaching remote USB devices to the Mac through Apple's `IOUSBHostControllerInterface`.
+- [Notarized installer package](https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.49/MacUSBIP-0.1.49.pkg)
+- [Notarized universal app ZIP](https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.49/MacUSBIP-0.1.49-app.zip)
+- [SHA-256 checksums](https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.49/MacUSBIP-0.1.49.sha256)
 
-> **Alpha status:** The universal installer is Developer ID signed and notarized, and includes Apple's USB host-controller entitlement. HID attach has been demonstrated with a Logitech USB Optical Mouse on two Macs. A clean-machine attach test is still pending. Audio/isochronous devices and USB mass storage are unsupported.
+The app and installer are Developer ID signed, Apple-notarized, and stapled. The universal build supports Apple silicon and Intel Macs.
 
-## Features
+## What works
 
-- Discover and list USB/IP servers and exported devices.
-- Attach and detach a remote device through the macOS USB host stack.
-- Share locally attached devices through a privileged USB/IP server.
-- Native SwiftUI interface and command line diagnostics using the same client/server code paths.
-- Universal `arm64` and `x86_64` build.
+- Discover USB/IP servers on the local network or enter a server address.
+- List, share, attach, and detach USB devices using the app and its diagnostic CLI.
+- Attach HID devices through Apple's USB host controller interface.
+- Carry USB Audio Class audio between Macs through USB/IP isochronous transfers and the MacUSBIP Core Audio HAL plugin.
+- Route macOS system output to the remote device and route the remote device's USB audio input to a virtual microphone.
+- Expose four input and four output channels for devices such as the MOTU M4 at 48 kHz.
+
+The GUI and CLI use the same Go attach and audio transport paths.
+
+## Audio transport
+
+On the receiving Mac, starting **System audio** installs the bundled MacUSBIP Audio HAL plugin with administrator authorization. Core Audio then sees virtual speakers and a virtual microphone. MacUSBIP routes system output through the HAL plugin to USB/IP isochronous OUT and routes USB/IP isochronous IN back to the virtual microphone.
+
+The HAL plugin opens its local audio bridge as soon as Core Audio loads it, so USB input can start before an application opens the virtual microphone. When audio stops or the device detaches, MacUSBIP restores the previous audio output and removes its temporary HAL installation. The physical USB audio device is held exclusively by the USB/IP session while streaming.
+
+**Tested device:** MOTU M4, 48 kHz, four input and four output channels. A live test confirmed a sustained attach, continuous isochronous transfers, and a short test tone reaching the USB/IP audio relay. See [Audio transport and test notes](docs/AUDIO-TRANSPORT.md) and [tested hardware](docs/TESTED-HARDWARE.md).
+
+## Other device classes
+
+HID attachment has been tested with a Logitech USB Optical Mouse. USB mass storage is currently unsupported: flash-drive enumeration did not complete in testing. Other device classes and audio interfaces have not all been tested; compatibility depends on descriptors, endpoint types, and macOS device support.
 
 ## Requirements
 
 - macOS 14 or newer.
-- A USB/IP server on a trusted network (USB/IP itself does not encrypt or authenticate traffic).
-- For device attachment, an Apple-authorized Developer ID provisioning profile containing `com.apple.developer.usb.host-controller-interface`. The signed app embeds this distribution profile. Never publish the separate Development profile used for registered-device testing.
-- Administrator approval for the optional local sharing daemon. The daemon captures selected devices and runs the USB/IP listener as root.
+- A USB/IP peer reachable on a trusted LAN or secured network tunnel. USB/IP does not provide encryption or peer authentication.
+- Apple-authorized USB host-controller-interface provisioning for client attach. The signed release embeds the authorized Developer ID profile; no profile or signing credential is included in source.
+- Administrator authorization for the optional root sharing daemon and for installing/removing the temporary audio HAL plugin.
+
+## Install and use
+
+1. Download and open the notarized PKG, or unzip the standalone app.
+2. On the host Mac, start the USB/IP server and share the desired device.
+3. On the receiving Mac, discover the host or enter its address and refresh the device list.
+4. Attach a supported HID device. For audio devices, use **System audio** to install and start the HAL-backed audio route.
+5. Detach or stop system audio when finished.
+
+Sharing gives the remote Mac exclusive ownership for the duration of the session. The host may release its local driver while the device is shared.
 
 ## Build from source
 
-Install Xcode command line tools and Go 1.25 or newer, then run:
+Install Xcode command line tools and Go 1.27.4 or newer. Then build a single-architecture app:
 
-```sh
-./scripts/build.sh
-```
+    ./scripts/build.sh
 
-The app is emitted at `build/USBIP Client.app`. To create a universal build:
+Build a universal app for arm64 and x86_64:
 
-```sh
-./scripts/build-universal.sh
-```
+    ./scripts/build-universal.sh
 
-An unsigned build can list devices and exercise the protocol. Actual macOS attach requires an authorized HCI entitlement. Do not add a provisioning profile or signing key to the repository.
+The app is emitted under build. A local HAL driver can be built with:
 
-## Use
+    ./Audio/build-hal.sh
 
-1. Launch the app.
-2. Enter a USB/IP server as `host:3240`, or discover it on the local network.
-3. Refresh the device list and choose a supported HID device.
-4. Attach the device. Detach it from the app when finished.
+Actual USB attachment requires Apple's authorized HCI entitlement and provisioning profile. Local release signing also needs Developer ID credentials and notarization access. Never commit signing identities, private keys, API keys, or provisioning profiles.
 
-The sender's operating system temporarily releases the shared device while a client owns it. Avoid sharing devices that are in active use.
+## Documentation
 
-## Alpha scope
+- [Audio transport and HAL lifecycle](docs/AUDIO-TRANSPORT.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Hardware test record](docs/TESTED-HARDWARE.md)
+- [Security notes](docs/SECURITY.md)
+- [Distribution and signing](docs/DISTRIBUTION.md)
+- [Release notes](CHANGELOG.md)
+- [Third-party notices](THIRD-PARTY-NOTICES.md)
 
-The alpha's only hardware-backed compatibility claim is USB HID. The tested path enumerated a Logitech USB Optical Mouse as both an `IOUSBHostDevice` and an `IOHIDDevice` on the receiving Mac. This proves attachment/enumeration; it is not a broad compatibility claim for every HID device or a guarantee that every input report works.
+## License
 
-Audio and other isochronous devices are not supported. USB mass storage is not supported: the current read-only flash-drive test did not complete enumeration. Other device classes are experimental and should be treated as unsupported until documented hardware tests pass.
-
-## Distribution signing status
-
-The published PKG is Developer ID signed and notarized. Its embedded app uses the matching Developer ID profile with `ProvisionsAllDevices` and HCI. HID attach on a clean Mac remains unverified; see the [published alpha release](https://github.com/tarekwasfy01/MacUSBIP/releases/tag/v0.1.32-alpha.1).
-
-See [Alpha scope](docs/ALPHA.md), [architecture](docs/ARCHITECTURE.md), [security notes](docs/SECURITY.md), [hardware test record](docs/TESTED-HARDWARE.md), and [third-party notices](THIRD-PARTY-NOTICES.md).
-
-## Licensing
-
-The original MacUSBIP application and Go engine are BSD-2-Clause. `Server/usbipd-peer` is MIT-licensed. Adapted USB/IP protocol and status code retain their upstream MIT/BSD-2-Clause notices. Go runtime notices are included. See [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MacUSBIP's original application and Go engine are BSD-2-Clause. Vendored components retain their own licenses; see [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md).

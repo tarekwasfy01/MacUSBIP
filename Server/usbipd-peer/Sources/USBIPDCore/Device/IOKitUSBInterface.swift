@@ -18,12 +18,18 @@ private func usbipHostDeviceConfigure(_ device: UnsafeMutableRawPointer, _ confi
 private func usbipHostInterfaceSetAlternate(_ interface: UnsafeMutableRawPointer, _ alternateSetting: UInt16) -> Int32
 @_silgen_name("usbip_host_pipe_transfer_type")
 private func usbipHostPipeTransferType(_ pipe: UnsafeMutableRawPointer) -> Int32
+@_silgen_name("usbip_host_interface_endpoint_type")
+private func usbipHostInterfaceEndpointType(_ interface: UnsafeMutableRawPointer, _ address: UInt8) -> Int32
 @_silgen_name("usbip_host_pipe_abort")
 private func usbipHostPipeAbort(_ pipe: UnsafeMutableRawPointer) -> Int32
 @_silgen_name("usbip_host_device_control")
 private func usbipHostDeviceControl(_ device: UnsafeMutableRawPointer, _ requestType: UInt8, _ request: UInt8, _ value: UInt16, _ index: UInt16, _ length: UInt16, _ buffer: UnsafeMutableRawPointer?, _ timeout: UInt32, _ transferred: UnsafeMutablePointer<UInt32>) -> Int32
 @_silgen_name("usbip_host_pipe_transfer")
 private func usbipHostPipeTransfer(_ pipe: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer?, _ length: UInt32, _ timeout: UInt32, _ isInterrupt: UInt8, _ isIn: UInt8, _ transferred: UnsafeMutablePointer<UInt32>) -> Int32
+@_silgen_name("usbip_host_pipe_iso_transfer")
+private func usbipHostPipeIsoTransfer(_ pipe: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ packetLengths: UnsafePointer<UInt32>, _ packetCount: UInt32, _ bufferLength: UInt32, _ frameNumber: UInt64, _ actualLengths: UnsafeMutablePointer<UInt32>, _ packetStatuses: UnsafeMutablePointer<Int32>) -> Int32
+@_silgen_name("usbip_host_pipe_iso_transfer")
+private func usbipHostPipeIsoTransfer(_ pipe: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ packetLengths: UnsafePointer<UInt32>, _ packetCount: UInt32, _ frameNumber: UInt64, _ actualLengths: UnsafeMutablePointer<UInt32>, _ packetStatuses: UnsafeMutablePointer<Int32>) -> Int32
 @_silgen_name("usbip_host_object_destroy")
 private func usbipHostObjectDestroy(_ object: UnsafeMutableRawPointer?)
 
@@ -46,6 +52,57 @@ private enum USBIPDeviceDiagnostic {
                 try data.write(to: url, options: .atomic)
             }
         } catch { /* OS logging remains the fallback. */ }
+    }
+}
+
+/// A USB device can have several simultaneously open interfaces, but macOS only
+/// grants one exclusive IOUSBHostDevice capture for the physical device. Keep one
+/// captured object per device and let interface wrappers retain it independently.
+private enum SharedUSBHostDeviceCapture {
+    private final class Entry {
+        let device: IOUSBHostDevice
+        var references: Int
+
+        init(device: IOUSBHostDevice) {
+            self.device = device
+            self.references = 1
+        }
+    }
+
+    private static let lock = NSLock()
+    private static var entries: [String: Entry] = [:]
+
+    static func acquire(deviceKey: String, service: io_service_t) throws -> (device: IOUSBHostDevice, reused: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let entry = entries[deviceKey] {
+            entry.references += 1
+            return (entry.device, true)
+        }
+
+        let device = try IOUSBHostDevice(
+            __ioService: service,
+            options: [.deviceCapture],
+            queue: nil,
+            interestHandler: nil
+        )
+        entries[deviceKey] = Entry(device: device)
+        return (device, false)
+    }
+
+    static func release(deviceKey: String) {
+        var deviceToDestroy: IOUSBHostDevice?
+        lock.lock()
+        if let entry = entries[deviceKey] {
+            entry.references -= 1
+            if entry.references == 0 {
+                entries.removeValue(forKey: deviceKey)
+                deviceToDestroy = entry.device
+            }
+        }
+        lock.unlock()
+        deviceToDestroy?.destroy()
     }
 }
 
@@ -126,6 +183,7 @@ public final class IOKitUSBInterface: @unchecked Sendable {
     /// shared. Keeping this object alive keeps the device captured; destroying it lets
     /// macOS reset the device and match its normal drivers again.
     private var capturedHostDevice: IOUSBHostDevice?
+    private var capturedHostDeviceKey: String?
     private var capturedHostInterface: UnsafeMutableRawPointer?
     private var capturedHostPipes: [UInt8: UnsafeMutableRawPointer] = [:]
     private var capturedHostPipeTypes: [UInt8: UInt8] = [:]
@@ -367,7 +425,8 @@ public final class IOKitUSBInterface: @unchecked Sendable {
         data: Data?,
         bufferLength: UInt32,
         startFrame: UInt32,
-        numberOfPackets: UInt32
+        numberOfPackets: UInt32,
+        packetLengths: [UInt32]
     ) async throws -> USBTransferResult {
         guard isOpen else {
             throw USBRequestError.deviceNotAvailable
@@ -381,7 +440,8 @@ public final class IOKitUSBInterface: @unchecked Sendable {
                         data: data,
                         bufferLength: bufferLength,
                         startFrame: startFrame,
-                        numberOfPackets: numberOfPackets
+                        numberOfPackets: numberOfPackets,
+                        packetLengths: packetLengths
                     )
                     continuation.resume(returning: result)
                 } catch {
@@ -402,17 +462,15 @@ public final class IOKitUSBInterface: @unchecked Sendable {
         // separately authorized USB/IP server reaches this branch.
         if geteuid() == 0 {
             logger.info("USBIP_DEVICE_CAPTURE_BEGIN", context: diagnosticDeviceContext)
-            USBIPDeviceDiagnostic.write("CAPTURE_BEGIN device=\(device.busID)-\(device.deviceID) uid=\(getuid()) euid=\(geteuid())")
+            let captureKey = "\(device.busID)-\(device.deviceID)"
+            USBIPDeviceDiagnostic.write("CAPTURE_BEGIN device=\(captureKey) uid=\(getuid()) euid=\(geteuid())")
             do {
-                capturedHostDevice = try IOUSBHostDevice(
-                    __ioService: deviceRef,
-                    options: [.deviceCapture],
-                    queue: nil,
-                    interestHandler: nil
-                )
-                USBIPDeviceDiagnostic.write("CAPTURE_OK device=\(device.busID)-\(device.deviceID)")
+                let capture = try SharedUSBHostDeviceCapture.acquire(deviceKey: captureKey, service: deviceRef)
+                capturedHostDevice = capture.device
+                capturedHostDeviceKey = captureKey
+                USBIPDeviceDiagnostic.write("CAPTURE_\(capture.reused ? "SHARED" : "OK") device=\(captureKey)")
             } catch {
-                USBIPDeviceDiagnostic.write("CAPTURE_ERROR device=\(device.busID)-\(device.deviceID) error=\(String(reflecting: error))")
+                USBIPDeviceDiagnostic.write("CAPTURE_ERROR device=\(captureKey) error=\(String(reflecting: error))")
                 throw error
             }
             logger.info("USBIP_DEVICE_CAPTURE_OK", context: diagnosticDeviceContext)
@@ -431,7 +489,12 @@ public final class IOKitUSBInterface: @unchecked Sendable {
     private func releaseCapturedHostDevice() {
         guard let capturedHostDevice else { return }
         self.capturedHostDevice = nil
-        capturedHostDevice.destroy()
+        if let captureKey = capturedHostDeviceKey {
+            capturedHostDeviceKey = nil
+            SharedUSBHostDeviceCapture.release(deviceKey: captureKey)
+        } else {
+            capturedHostDevice.destroy()
+        }
         logger.info("USBIP_DEVICE_CAPTURE_RELEASED", context: diagnosticDeviceContext)
     }
 
@@ -752,8 +815,12 @@ public final class IOKitUSBInterface: @unchecked Sendable {
 
     private func capturedHostPipeType(for endpoint: UInt8) -> UInt8? {
         if let type = capturedHostPipeTypes[endpoint] { return type }
-        guard capturedHostPipe(for: endpoint) != nil else { return nil }
-        return capturedHostPipeTypes[endpoint]
+        guard let interface = capturedHostInterface else { return nil }
+        let rawType = usbipHostInterfaceEndpointType(interface, endpoint)
+        guard rawType >= 0 else { return nil }
+        let type = UInt8(rawType)
+        capturedHostPipeTypes[endpoint] = type
+        return type
     }
 
     private func releaseCapturedHostResources() {
@@ -1225,16 +1292,65 @@ public final class IOKitUSBInterface: @unchecked Sendable {
         data: Data?,
         bufferLength: UInt32,
         startFrame: UInt32,
-        numberOfPackets: UInt32
+        numberOfPackets: UInt32,
+        packetLengths: [UInt32]
     ) throws -> USBTransferResult {
 
         // Validate parameters for isochronous transfers
-        guard numberOfPackets > 0 && numberOfPackets <= 1024 else {  // Reasonable limit for frame packets
+        guard numberOfPackets > 0 && numberOfPackets <= 1024 &&
+              packetLengths.count == Int(numberOfPackets) else {  // Reasonable limit for frame packets
             throw USBRequestError.invalidParameters
         }
 
         guard bufferLength > 0 else {
             throw USBRequestError.invalidParameters
+        }
+
+        // USB/IP descriptors preserve each service interval's packet size.
+        // Do not divide the total length evenly: high-speed audio may alternate
+        // packet sizes, and the IOKit frame list needs the exact per-packet size.
+        let totalPacketBytes = packetLengths.reduce(UInt64(0)) { $0 + UInt64($1) }
+        guard packetLengths.allSatisfy({ $0 > 0 && $0 <= UInt32(UInt16.max) }),
+              totalPacketBytes == UInt64(bufferLength) else {
+            throw USBRequestError.invalidParameters
+        }
+
+        // The authorized root export path captures the device through
+        // IOUSBHostInterface. Use IOUSBHostPipe's synchronous isochronous API:
+        // the generic sendIORequestWithData path only handles bulk/interrupt,
+        // and the legacy IOUSBLib async calls cannot safely return before their
+        // completion callback has populated the frame list.
+        if geteuid() == 0 {
+            guard let pipe = capturedHostPipe(for: endpoint) else {
+                throw USBRequestError.invalidParameters
+            }
+            let mutableData: NSMutableData
+            if let data {
+                guard data.count == Int(bufferLength) else { throw USBRequestError.invalidParameters }
+                mutableData = NSMutableData(data: data)
+            } else {
+                guard endpoint & 0x80 != 0 else { throw USBRequestError.invalidParameters }
+                mutableData = NSMutableData(length: Int(bufferLength))!
+            }
+            var actualLengths = [UInt32](repeating: 0, count: Int(numberOfPackets))
+            var packetStatuses = [Int32](repeating: Int32(kIOReturnInvalid), count: Int(numberOfPackets))
+            let iokitResult = packetLengths.withUnsafeBufferPointer { lengths in
+                actualLengths.withUnsafeMutableBufferPointer { actual in
+                    packetStatuses.withUnsafeMutableBufferPointer { statuses in
+                        usbipHostPipeIsoTransfer(pipe, mutableData.mutableBytes.assumingMemoryBound(to: UInt8.self),
+                                                 lengths.baseAddress!, numberOfPackets, bufferLength,
+                                                 UInt64(startFrame), actual.baseAddress!, statuses.baseAddress!)
+                    }
+                }
+            }
+            let actualLength = actualLengths.reduce(UInt32(0), +)
+            let errorCount = UInt32(packetStatuses.filter { $0 != kIOReturnSuccess }.count)
+            let status = USBErrorMapping.mapIOKitError(IOReturn(iokitResult))
+            let output = endpoint & 0x80 == 0 ? nil : Data(bytes: mutableData.bytes, count: Int(actualLength))
+            USBIPDeviceDiagnostic.write("ISOCH_COMPLETE device=\(device.busID)-\(device.deviceID) endpoint=0x\(String(endpoint, radix: 16)) packets=\(numberOfPackets) bytes=\(actualLength) errors=\(errorCount) iokit=\(iokitResult)")
+            return USBTransferResult(status: USBStatus(rawValue: status) ?? .requestFailed,
+                                     actualLength: actualLength, errorCount: errorCount, data: output,
+                                     completionTime: Date().timeIntervalSince1970, startFrame: startFrame)
         }
 
         // Check if this is an IN or OUT transfer based on endpoint direction
@@ -1259,12 +1375,6 @@ public final class IOKitUSBInterface: @unchecked Sendable {
         let result: IOReturn
         var actualStartFrame = UInt64(startFrame)
 
-        // Calculate packet size - distribute buffer evenly across packets
-        let packetSize = bufferLength / numberOfPackets
-        guard packetSize > 0 else {
-            throw USBRequestError.invalidParameters
-        }
-
         if isInTransfer {
             // IN transfer (device to host) - ReadIsochPipeAsync for frame-based reading
             let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: Int(bufferLength))
@@ -1277,7 +1387,7 @@ public final class IOKitUSBInterface: @unchecked Sendable {
             // Initialize frame list with packet sizes
             for i in 0..<Int(numberOfPackets) {
                 frameList[i].frStatus = kIOReturnInvalid  // Initialize status
-                frameList[i].frReqCount = UInt16(packetSize)
+                frameList[i].frReqCount = UInt16(packetLengths[i])
                 frameList[i].frActCount = 0
             }
 
@@ -1335,13 +1445,10 @@ public final class IOKitUSBInterface: @unchecked Sendable {
                 defer { frameList.deallocate() }
 
                 // Initialize frame list with packet sizes
-                var remainingData = data.count
                 for i in 0..<Int(numberOfPackets) {
-                    let currentPacketSize = min(remainingData, Int(packetSize))
                     frameList[i].frStatus = kIOReturnInvalid
-                    frameList[i].frReqCount = UInt16(currentPacketSize)
+                    frameList[i].frReqCount = UInt16(packetLengths[i])
                     frameList[i].frActCount = 0
-                    remainingData -= currentPacketSize
                 }
 
                 // If startFrame is 0, get current frame and schedule for near future

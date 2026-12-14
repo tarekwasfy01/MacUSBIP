@@ -32,7 +32,7 @@ int vcom_host_probe(char **output) {
             IOUSBHostCIMessageControlNoResponse |
             (IOUSBHostCIMessageTypeControllerCapabilities << IOUSBHostCIMessageControlTypePhase) |
             (1 << IOUSBHostCICapabilitiesMessageControlPortCountPhase);
-        messages[0].data0 = (1 << IOUSBHostCICapabilitiesMessageData0CommandTimeoutThresholdPhase) |
+        messages[0].data0 = (3 << IOUSBHostCICapabilitiesMessageData0CommandTimeoutThresholdPhase) |
             (2 << IOUSBHostCICapabilitiesMessageData0ConnectionLatencyPhase);
         messages[1].control = IOUSBHostCIMessageControlValid |
             IOUSBHostCIMessageControlNoResponse |
@@ -212,7 +212,12 @@ int vcom_host_runtime_start(const uint8_t *deviceBytes, size_t deviceLength,
         capabilities[0].control=IOUSBHostCIMessageControlValid|IOUSBHostCIMessageControlNoResponse|
             (IOUSBHostCIMessageTypeControllerCapabilities<<IOUSBHostCIMessageControlTypePhase)|
             (portCount<<IOUSBHostCICapabilitiesMessageControlPortCountPhase);
-        capabilities[0].data0=(1<<IOUSBHostCICapabilitiesMessageData0CommandTimeoutThresholdPhase)|
+        // Endpoint pause/destroy commands may wait for an outstanding USB/IP
+        // interrupt poll to be cancelled and drained. The minimum (2 s)
+        // threshold caused AppleUSBUserHCI to raise a fatal CommandTimeout
+        // while that cancellation was still in flight, tearing down HID.
+        // Use the documented maximum 2^3 = 8 s window for these async commands.
+        capabilities[0].data0=(3<<IOUSBHostCICapabilitiesMessageData0CommandTimeoutThresholdPhase)|
             (2<<IOUSBHostCICapabilitiesMessageData0ConnectionLatencyPhase);
         for(uint32_t port=1;port<=portCount;port++){
             capabilities[port].control=IOUSBHostCIMessageControlValid|IOUSBHostCIMessageControlNoResponse|
