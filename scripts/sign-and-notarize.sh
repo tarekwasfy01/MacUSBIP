@@ -35,9 +35,26 @@ codesign --force --sign "$IDENTITY" --keychain "$KEYCHAIN" --options runtime --t
   --generate-entitlement-der --entitlements "$ROOT/Package/mac/USBHostController.entitlements" "$APP"
 codesign --verify --deep --strict --all-architectures "$APP"
 
+set_search_list() {
+  [[ -n "${SIGN_SEARCH_LIST_FILE:-}" ]] || return 0
+  python3 - "$1" "$SIGN_SEARCH_LIST_FILE" "$KEYCHAIN" <<'PY'
+import json, subprocess, sys
+mode, path, signing_keychain = sys.argv[1:]
+with open(path) as f:
+    original = json.load(f)
+subprocess.run(["security", "list-keychains", "-d", "user", "-s",
+                *([signing_keychain] if mode == "sign" else original)], check=True)
+PY
+}
+
 submit() {
   local file="$1" result="$2"
-  xcrun notarytool submit "$file" --keychain-profile "$NOTARY" --wait --output-format json > "$result"
+  set_search_list notary
+  if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then
+    xcrun notarytool submit "$file" --keychain-profile "$NOTARY" --keychain "$NOTARY_KEYCHAIN" --wait --output-format json > "$result"
+  else
+    xcrun notarytool submit "$file" --keychain-profile "$NOTARY" --wait --output-format json > "$result"
+  fi
   python3 - "$result" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
@@ -52,6 +69,7 @@ xcrun stapler staple "$APP"
 xcrun stapler validate "$APP"
 PKG="$OUT/MacUSBIP-$VERSION.pkg"
 ZIP="$OUT/MacUSBIP-$VERSION-app.zip"
+set_search_list sign
 APP_PATH="$APP" PKG_OUT="$PKG" INSTALLER_IDENTITY="$INSTALLER" SIGN_KEYCHAIN="$KEYCHAIN" \
   "$ROOT/scripts/build-installer.sh"
 submit "$PKG" "$WORK/pkg-result.json"
