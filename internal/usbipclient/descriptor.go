@@ -21,6 +21,7 @@ type DescriptorReport struct {
 	EndpointCount           int    `json:"endpointCount"`
 	ManufacturerName        string `json:"manufacturerName,omitempty"`
 	ProductName             string `json:"productName,omitempty"`
+	MassStorageFallback     string `json:"massStorageFallback,omitempty"`
 }
 
 func (s *Session) Inspect(ctx context.Context) (DescriptorReport, error) {
@@ -106,6 +107,13 @@ func (s *Session) Inspect(ctx context.Context) (DescriptorReport, error) {
 	}
 	if len(config) != int(length) || config[0] != 9 || config[1] != 2 || binary.LittleEndian.Uint16(config[2:4]) != length {
 		return r, fmt.Errorf("truncated or inconsistent configuration")
+	}
+	config, uasFallback, err := preferBOTAlternate(config)
+	if err != nil {
+		return r, fmt.Errorf("prepare mass-storage configuration: %w", err)
+	}
+	if uasFallback {
+		r.MassStorageFallback = "UAS alternate setting hidden; using device BOT alternate setting"
 	}
 	for offset := 0; offset < len(config); {
 		if len(config)-offset < 2 {

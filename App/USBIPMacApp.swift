@@ -21,6 +21,8 @@ private enum AdminUSBIPServer {
     private static let label = "com.tarekwqasfy.usbip.rootserver"
     private static let plistPath = "/Library/LaunchDaemons/com.tarekwqasfy.usbip.rootserver.plist"
     private static let helperPath = "/Library/Application Support/USBIPMac/USBIPMacServer"
+    private static let bundledPlistPath = Bundle.main.bundleURL
+        .appendingPathComponent("Contents/Library/LaunchDaemons/com.tarekwqasfy.usbip.rootserver.plist").path
     private static let portFileName = "USBIPMac/server-port"
 
     static func start(port: UInt16) throws {
@@ -45,6 +47,7 @@ private enum AdminUSBIPServer {
         }
 
         guard isInstalled else { throw installRequiredError() }
+        try ensureDaemonPlistInstalled()
         // Remove a stale SMAppService registration from older releases. On
         // macOS 26, BTM can report it enabled while failing to resolve its path.
         try? oldService.unregister()
@@ -70,16 +73,30 @@ private enum AdminUSBIPServer {
     }
 
     static var isInstalled: Bool {
-        FileManager.default.isExecutableFile(atPath: helperPath) && FileManager.default.fileExists(atPath: plistPath)
+        FileManager.default.isExecutableFile(atPath: helperPath) && FileManager.default.fileExists(atPath: bundledPlistPath)
     }
 
     static var authorizationState: String { isInstalled ? "installed" : "notInstalled" }
 
     static func requestSetup() throws {
         guard isInstalled else { throw installRequiredError() }
+        try ensureDaemonPlistInstalled()
         try? oldService.unregister()
         let command = "/bin/launchctl print system/\(label) >/dev/null 2>&1 || /bin/launchctl bootstrap system \(shellQuote(plistPath))"
         try runAdministratorCommand(command)
+    }
+
+    /// Recreate the system copy from the signed app payload when it was
+    /// removed or an installer update left the LaunchDaemon unregistered.
+    private static func ensureDaemonPlistInstalled() throws {
+        if !FileManager.default.fileExists(atPath: plistPath) {
+            let command = "/usr/bin/install -o root -g wheel -m 644 \(shellQuote(bundledPlistPath)) \(shellQuote(plistPath))"
+            try runAdministratorCommand(command)
+        }
+        guard FileManager.default.fileExists(atPath: plistPath) else {
+            throw NSError(domain: "USBIPAdminServer", code: 9,
+                          userInfo: [NSLocalizedDescriptionKey: "The USB/IP LaunchDaemon plist could not be restored from the app bundle."])
+        }
     }
 
     private static func installRequiredError() -> NSError {
@@ -1213,6 +1230,7 @@ enum Page: String, CaseIterable, Identifiable {
             startSystemAudio(to: audioDevice)
             return
         }
+        let includesMassStorage = selectedDevices.contains { $0.typeName == "Massenspeicher" }
         isBusy = true
         let address = serverAddress
         let list = ids.sorted().joined(separator: ",")
@@ -1230,7 +1248,15 @@ enum Page: String, CaseIterable, Identifiable {
                         } catch { continuation.resume(throwing: error) }
                     }
                 }
-                await MainActor.run { [weak self] in self?.attached.formUnion(result.devices?.map(\.busID) ?? []); self?.record("Remote USB device attached"); self?.isBusy = false }
+                await MainActor.run { [weak self] in
+                    self?.attached.formUnion(result.devices?.map(\.busID) ?? [])
+                    if includesMassStorage {
+                        self?.record("USB/IP bridge active for mass storage. macOS has not confirmed a disk or mounted volume yet; Finder visibility requires successful SCSI discovery.")
+                    } else {
+                        self?.record("Remote USB device attached")
+                    }
+                    self?.isBusy = false
+                }
             } catch { await MainActor.run { [weak self] in self?.record("ATTACH_FAILED server=\(address) busIDs=\(list) error=\(Self.userFacingTransferError(error)) details=\(error.localizedDescription)"); self?.isBusy = false } }
         }
     }
@@ -2033,7 +2059,7 @@ enum Page: String, CaseIterable, Identifiable {
             HStack {
                 Button("Attach selected") { model.attachSelected() }.buttonStyle(.borderedProminent).disabled(model.isBusy || model.selectedRemote.subtracting(model.attached).isEmpty)
                 Button("Detach all") { model.detachAll() }.buttonStyle(.bordered).disabled(model.isBusy || (model.attached.isEmpty && model.audioBusID == nil))
-                Spacer(); Text("\(model.attached.count) attached").font(.callout).foregroundStyle(.secondary)
+                Spacer(); Text("\(model.attached.count) USB bridges active").font(.callout).foregroundStyle(.secondary)
             }
             statusLine
         }.padding(26)

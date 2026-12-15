@@ -18,6 +18,8 @@ private func usbipHostDeviceConfigure(_ device: UnsafeMutableRawPointer, _ confi
 private func usbipHostInterfaceSetAlternate(_ interface: UnsafeMutableRawPointer, _ alternateSetting: UInt16) -> Int32
 @_silgen_name("usbip_host_pipe_transfer_type")
 private func usbipHostPipeTransferType(_ pipe: UnsafeMutableRawPointer) -> Int32
+@_silgen_name("usbip_host_pipe_max_packet_size")
+private func usbipHostPipeMaxPacketSize(_ pipe: UnsafeMutableRawPointer) -> Int32
 @_silgen_name("usbip_host_interface_endpoint_type")
 private func usbipHostInterfaceEndpointType(_ interface: UnsafeMutableRawPointer, _ address: UInt8) -> Int32
 @_silgen_name("usbip_host_pipe_abort")
@@ -842,6 +844,31 @@ public final class IOKitUSBInterface: @unchecked Sendable {
         }
         let isIn = (endpoint & 0x80) != 0
         let requestedLength = isIn ? bufferLength : UInt32(data?.count ?? 0)
+        if capturedInterfaceClass == 0x08, !isIn, let data,
+           let command = massStorageBOTCommand(data) {
+            let range = command.lba.map { " lba=\($0) blocks=\(command.blocks ?? 0)" } ?? ""
+            USBIPDeviceDiagnostic.write("HOST_MSC_BOT_CBW device=\(device.busID)-\(device.deviceID) endpoint=0x\(String(endpoint, radix: 16)) tag=\(command.tag) opcode=0x\(String(format: "%02x", command.opcode)) lun=\(command.lun) expected=\(command.expectedLength) directionIn=\(command.directionIn)\(range)")
+        }
+        let pipeMaxPacket = usbipHostPipeMaxPacketSize(pipe)
+        // Keep writes (including BOT/SCSI payloads) as one physical pipe
+        // request. Splitting a bulk-OUT write into packet-sized host requests
+        // regressed the working 0.1.56 path: the stick accepted data but could
+        // stop returning the following CSW. Packet splitting remains limited
+        // to bulk-IN reads, where the 2 KiB chunk workaround was verified.
+        if capturedInterfaceClass == 0x08, !isInterrupt, isIn, pipeMaxPacket > 0,
+           requestedLength > UInt32(pipeMaxPacket) {
+            let transfer = performMassStorageBulkTransfer(pipe: pipe, data: data,
+                                                          length: requestedLength, timeout: timeout,
+                                                          isIn: isIn, maxPacket: UInt32(pipeMaxPacket))
+            USBIPDeviceDiagnostic.write("HOST_MSC_CHUNKED_TRANSFER device=\(device.busID)-\(device.deviceID) endpoint=0x\(String(endpoint, radix: 16)) in=\(isIn) requested=\(requestedLength) maxPacket=\(pipeMaxPacket) chunks=\(transfer.chunks) actual=\(transfer.actualLength) result=\(transfer.result) hex=\(String(format: "0x%08x", UInt32(bitPattern: transfer.result)))")
+            if capturedInterfaceClass == 0x08, isIn, transfer.result == kIOReturnSuccess,
+               let status = massStorageBOTStatus(transfer.data ?? Data()) {
+                USBIPDeviceDiagnostic.write("HOST_MSC_BOT_CSW device=\(device.busID)-\(device.deviceID) endpoint=0x\(String(endpoint, radix: 16)) tag=\(status.tag) status=\(status.status) residue=\(status.residue)")
+            }
+            return USBTransferResult(status: USBStatus(rawValue: USBErrorMapping.mapIOKitError(transfer.result)) ?? .requestFailed,
+                                     actualLength: transfer.actualLength, data: transfer.data,
+                                     completionTime: Date().timeIntervalSince1970)
+        }
         var actualLength: UInt32 = 0
         let result: IOReturn
         var receivedData: Data?
@@ -864,9 +891,92 @@ public final class IOKitUSBInterface: @unchecked Sendable {
                                                     &actualLength))
         }
         USBIPDeviceDiagnostic.write("HOST_PIPE_TRANSFER device=\(device.busID)-\(device.deviceID) endpoint=0x\(String(endpoint, radix: 16)) interrupt=\(isInterrupt) in=\(isIn) requested=\(requestedLength) actual=\(actualLength) result=\(result) hex=\(String(format: "0x%08x", UInt32(bitPattern: result)))")
+        if capturedInterfaceClass == 0x08, isIn, result == kIOReturnSuccess,
+           let receivedData, let status = massStorageBOTStatus(receivedData) {
+            USBIPDeviceDiagnostic.write("HOST_MSC_BOT_CSW device=\(device.busID)-\(device.deviceID) endpoint=0x\(String(endpoint, radix: 16)) tag=\(status.tag) status=\(status.status) residue=\(status.residue)")
+        }
         return USBTransferResult(status: USBStatus(rawValue: USBErrorMapping.mapIOKitError(result)) ?? .requestFailed,
                                  actualLength: actualLength, data: receivedData,
                                  completionTime: Date().timeIntervalSince1970)
+    }
+
+    /// Keep a SCSI/BOT data phase intact while issuing physical host-pipe requests
+    /// no larger than one endpoint packet in either direction. Some flash
+    /// controllers wedge when a single IOUSBHostPipe request spans multiple
+    /// packets. The USB/IP URB still completes as one transfer with the combined
+    /// data and actual length.
+    private func performMassStorageBulkTransfer(pipe: UnsafeMutableRawPointer, data: Data?,
+                                                length: UInt32, timeout: UInt32, isIn: Bool,
+                                                maxPacket: UInt32) -> (result: IOReturn, actualLength: UInt32, data: Data?, chunks: UInt32) {
+        guard length > 0, maxPacket > 0, isIn || (data?.count == Int(length)) else {
+            return (kIOReturnBadArgument, 0, nil, 0)
+        }
+        var offset: UInt32 = 0
+        var chunks: UInt32 = 0
+        var received = Data()
+        while offset < length {
+            let chunkLength = min(maxPacket, length - offset)
+            var chunkActual: UInt32 = 0
+            let result: IOReturn
+            if isIn {
+                let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: Int(chunkLength))
+                result = IOReturn(usbipHostPipeTransfer(pipe, UnsafeMutableRawPointer(buffer), chunkLength,
+                                                        timeout, 0, 1, &chunkActual))
+                if result == kIOReturnSuccess, chunkActual > 0 {
+                    received.append(contentsOf: UnsafeBufferPointer(start: buffer, count: Int(min(chunkActual, chunkLength))))
+                }
+                buffer.deallocate()
+            } else {
+                guard let data else { return (kIOReturnBadArgument, offset, nil, chunks) }
+                result = data.withUnsafeBytes { bytes in
+                    guard let base = bytes.baseAddress else { return kIOReturnBadArgument }
+                    return IOReturn(usbipHostPipeTransfer(pipe,
+                                                          UnsafeMutableRawPointer(mutating: base.advanced(by: Int(offset))),
+                                                          chunkLength, timeout, 0, 0, &chunkActual))
+                }
+            }
+            chunks += 1
+            guard result == kIOReturnSuccess else {
+                return (result, offset + min(chunkActual, chunkLength), isIn ? received : nil, chunks)
+            }
+            offset += min(chunkActual, chunkLength)
+            // A short packet terminates the current bulk transfer. Do not issue
+            // another physical read; report the combined short completion as-is.
+            if chunkActual < chunkLength { break }
+        }
+        return (kIOReturnSuccess, offset, isIn ? received : nil, chunks)
+    }
+
+    private func massStorageBOTCommand(_ data: Data) -> (tag: UInt32, opcode: UInt8, lun: UInt8, expectedLength: UInt32, directionIn: Bool, lba: UInt64?, blocks: UInt32?)? {
+        guard data.count >= 31,
+              data[0] == 0x55, data[1] == 0x53, data[2] == 0x42, data[3] == 0x43,
+              data[14] > 0, data[14] <= 16 else { return nil }
+        let tag = UInt32(data[4]) | UInt32(data[5]) << 8 | UInt32(data[6]) << 16 | UInt32(data[7]) << 24
+        let length = UInt32(data[8]) | UInt32(data[9]) << 8 | UInt32(data[10]) << 16 | UInt32(data[11]) << 24
+        let opcode = data[15]
+        let cdbLength = Int(data[14])
+        let lba: UInt64?
+        let blocks: UInt32?
+        if (opcode == 0x28 || opcode == 0x2a), cdbLength >= 10 {
+            lba = UInt64(data[17]) << 24 | UInt64(data[18]) << 16 | UInt64(data[19]) << 8 | UInt64(data[20])
+            blocks = UInt32(data[22]) << 8 | UInt32(data[23])
+        } else if (opcode == 0x88 || opcode == 0x8a), cdbLength >= 16 {
+            lba = UInt64(data[17]) << 56 | UInt64(data[18]) << 48 | UInt64(data[19]) << 40 | UInt64(data[20]) << 32
+                | UInt64(data[21]) << 24 | UInt64(data[22]) << 16 | UInt64(data[23]) << 8 | UInt64(data[24])
+            blocks = UInt32(data[25]) << 24 | UInt32(data[26]) << 16 | UInt32(data[27]) << 8 | UInt32(data[28])
+        } else {
+            lba = nil
+            blocks = nil
+        }
+        return (tag, opcode, data[13], length, data[12] & 0x80 != 0, lba, blocks)
+    }
+
+    private func massStorageBOTStatus(_ data: Data) -> (tag: UInt32, status: UInt8, residue: UInt32)? {
+        guard data.count >= 13,
+              data[0] == 0x55, data[1] == 0x53, data[2] == 0x42, data[3] == 0x53 else { return nil }
+        let tag = UInt32(data[4]) | UInt32(data[5]) << 8 | UInt32(data[6]) << 16 | UInt32(data[7]) << 24
+        let residue = UInt32(data[8]) | UInt32(data[9]) << 8 | UInt32(data[10]) << 16 | UInt32(data[11]) << 24
+        return (tag, data[12], residue)
     }
 
     // Note: openSpecificInterface method removed - will be implemented in task 4 when we add transfer execution
@@ -947,7 +1057,7 @@ public final class IOKitUSBInterface: @unchecked Sendable {
 
         // Execute the control transfer
         let startTime = Date().timeIntervalSince1970
-        let result: IOReturn
+        var result: IOReturn
 
         if let hostDevice = self.capturedHostDevice {
             var transferred: UInt32 = 0
@@ -1007,10 +1117,13 @@ public final class IOKitUSBInterface: @unchecked Sendable {
 
         // Process result
         // BOT allows a single-LUN mass-storage interface to STALL GET_MAX_LUN.
-        // IOUSBHostDevice reports this control-endpoint no-response condition as
-        // kIOReturnNotResponding on real hardware. Returning EPROTO makes macOS
-        // retry enumeration forever; returning an endpoint STALL tells the class
-        // driver to use LUN 0, as required by the BOT fallback.
+        // IOUSBHostDevice reports that STALL as kIOReturnNotResponding. On the
+        // importing Mac, forwarding the STALL through IOUSBHostControllerInterface
+        // can make IOUSBMassStorageDriver retry GET_MAX_LUN/GET_STATUS and submit a
+        // CBW for a bogus LUN. A successful one-byte response containing zero has
+        // the same meaning for this specified single-LUN fallback and avoids the
+        // virtual-HCI STALL handling bug. Never apply this to other requests or
+        // errors: only the exact BOT GET_MAX_LUN request and a no-response result.
         let isSingleLUNFallback = capturedInterfaceClass == 0x08
             && bmRequestType == 0xA1
             && bRequest == 0xFE
@@ -1019,9 +1132,13 @@ public final class IOKitUSBInterface: @unchecked Sendable {
             && wLength == 1
             && result == kIOReturnNotResponding
         if isSingleLUNFallback {
-            USBIPDeviceDiagnostic.write("BOT_GET_MAX_LUN_STALL_FALLBACK device=\(device.busID)-\(device.deviceID) interface=\(interfaceNumber) result=\(String(format: "0x%08x", UInt32(bitPattern: result)))")
+            dataBuffer?.pointee = 0
+            actualLength = 1
+            request.wLenDone = 1
+            USBIPDeviceDiagnostic.write("BOT_GET_MAX_LUN_FALLBACK device=\(device.busID)-\(device.deviceID) interface=\(interfaceNumber) result=maxLUN0 synthetic=true")
+            result = kIOReturnSuccess
         }
-        let status = isSingleLUNFallback ? USBStatus.stall.rawValue : USBErrorMapping.mapIOKitError(result)
+        let status = USBErrorMapping.mapIOKitError(result)
         if self.capturedHostDevice == nil { actualLength = UInt32(request.wLenDone) }
         if result != kIOReturnSuccess {
             logTransferFailure(

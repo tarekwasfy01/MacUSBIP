@@ -58,6 +58,13 @@ int32_t usbip_host_pipe_transfer_type(void *pipeObject) {
     return descriptors ? (int32_t)(descriptors->descriptor.bmAttributes & 0x03) : -1;
 }
 
+int32_t usbip_host_pipe_max_packet_size(void *pipeObject) {
+    IOUSBHostPipe *pipe = (__bridge IOUSBHostPipe *)pipeObject;
+    const IOUSBHostIOSourceDescriptors *descriptors = pipe.descriptors;
+    if (!descriptors) return -1;
+    return (int32_t)(descriptors->descriptor.wMaxPacketSize & 0x07ff);
+}
+
 int32_t usbip_host_interface_endpoint_type(void *interfaceObject, uint8_t address) {
     IOUSBHostInterface *interface = (__bridge IOUSBHostInterface *)interfaceObject;
     const IOUSBConfigurationDescriptor *configuration = interface.configurationDescriptor;
@@ -102,6 +109,9 @@ int32_t usbip_host_device_control(void *deviceObject,
     setup.wLength = length;
     NSUInteger actual = 0;
     NSError *error = nil;
+    BOOL languageIDListRequest = requestType == 0x80 && request == 6 &&
+                                 (value >> 8) == 3 && (value & 0xff) == 0 &&
+                                 index == 0 && length >= 2 && data != nil;
     BOOL ok = [device sendDeviceRequest:setup
                                    data:data
                        bytesTransferred:&actual
@@ -114,8 +124,13 @@ int32_t usbip_host_device_control(void *deviceObject,
     // structurally valid language-ID list, provide the USB-standard English
     // (US) LANGID so enumeration can proceed. String descriptors themselves
     // continue to be fetched from the device using that LANGID.
-    if (ok && requestType == 0x80 && request == 6 && (value >> 8) == 3 &&
-        (value & 0xff) == 0 && data && actual >= 2) {
+    // GET_DESCRIPTOR(String 0) only discovers the language IDs used by the
+    // optional string descriptors. This flash device does not reliably answer
+    // it; IOKit can surface that as different transport errors depending on the
+    // host-controller path. Fall back for this exact request on any failure,
+    // while leaving every other control request's status untouched.
+    BOOL languageIDFallback = languageIDListRequest && (!ok || actual < 2);
+    if (ok && languageIDListRequest && actual >= 2) {
         const uint8_t *bytes = data.bytes;
         BOOL valid = bytes[0] >= 4 && bytes[0] <= actual &&
                      (bytes[0] & 1) == 0 && bytes[1] == 3;
@@ -131,11 +146,20 @@ int32_t usbip_host_device_control(void *deviceObject,
             }
         }
         if (!valid || !hasPlausibleLanguageID) {
-            uint8_t fallback[] = {0x04, 0x03, 0x09, 0x04};
-            [data replaceBytesInRange:NSMakeRange(0, data.length)
-                             withBytes:fallback length:sizeof(fallback)];
-            actual = sizeof(fallback);
+            languageIDFallback = YES;
         }
+    }
+    if (languageIDFallback) {
+        // This device returns its strings for LANGID 0x0409 but does not answer
+        // GET_DESCRIPTOR(String 0). Supply the standard four-byte English
+        // language list so the importing host does not loop on a failed lookup.
+        uint8_t fallback[] = {0x04, 0x03, 0x09, 0x04};
+        [data replaceBytesInRange:NSMakeRange(0, data.length)
+                         withBytes:fallback length:sizeof(fallback)];
+        actual = sizeof(fallback);
+        ok = YES;
+        error = nil;
+        NSLog(@"USBIP_HOST_STRING_ZERO_FALLBACK result=success langID=0x0409");
     }
     if (transferred) *transferred = (uint32_t)actual;
     if (ok && length && buffer && (requestType & 0x80) && actual) {

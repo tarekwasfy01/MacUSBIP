@@ -34,7 +34,11 @@ for RELATIVE in \
 done
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
-  if [[ "${SIGN_TIMESTAMP:-yes}" == "none" ]]; then SIGN_ARGS+=(--timestamp=none); else SIGN_ARGS+=(--timestamp); fi
+  if [[ "${SIGN_TIMESTAMP:-yes}" == "none" ]]; then
+    TIMESTAMP_ARGS=(--timestamp=none)
+  else
+    TIMESTAMP_ARGS=(--timestamp)
+  fi
   if [[ -n "${SIGN_KEYCHAIN:-}" ]]; then SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN"); fi
   if [[ -n "${SIGN_PROFILE:-}" ]]; then
     if [[ ! -f "$SIGN_PROFILE" ]]; then echo "SIGN_PROFILE does not exist: $SIGN_PROFILE" >&2; exit 2; fi
@@ -42,9 +46,9 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   fi
   for RELATIVE in Contents/Frameworks/libCommon.dylib Contents/Frameworks/libUSBIPDCore.dylib Contents/Frameworks/libUSBIPMac.dylib Contents/Library/Helpers/libCommon.dylib Contents/Library/Helpers/libUSBIPDCore.dylib Contents/Library/Helpers/USBIPMacServer Contents/MacOS/USBIPMac; do
     if [[ -n "${SIGN_PROFILE:-}" ]]; then
-      codesign "${SIGN_ARGS[@]}" --options runtime "$TEMP/$RELATIVE"
+      codesign "${SIGN_ARGS[@]}" --options runtime "${TIMESTAMP_ARGS[@]}" "$TEMP/$RELATIVE"
     else
-      codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP/$RELATIVE"
+      codesign "${SIGN_ARGS[@]}" --options runtime "${TIMESTAMP_ARGS[@]}" "$TEMP/$RELATIVE"
     fi
   done
   if [[ -n "${SIGN_PROFILE:-}" ]]; then
@@ -53,9 +57,9 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP/Contents/Resources/MacUSBIPAudio.driver"
   fi
   if [[ -n "${SIGN_PROFILE:-}" ]]; then
-    codesign "${SIGN_ARGS[@]}" --options runtime --generate-entitlement-der --entitlements "$ROOT/Package/mac/USBHostController.entitlements" "$TEMP"
+    codesign "${SIGN_ARGS[@]}" --options runtime "${TIMESTAMP_ARGS[@]}" --generate-entitlement-der --entitlements "$ROOT/Package/mac/USBHostController.entitlements" "$TEMP"
   else
-    codesign "${SIGN_ARGS[@]}" --options runtime --timestamp "$TEMP"
+    codesign "${SIGN_ARGS[@]}" --options runtime "${TIMESTAMP_ARGS[@]}" "$TEMP"
   fi
   codesign --verify --deep --strict --all-architectures "$TEMP"
 fi

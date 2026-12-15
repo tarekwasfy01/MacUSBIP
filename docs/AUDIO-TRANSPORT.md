@@ -13,7 +13,7 @@ The local bridge between the HAL callbacks and the Go transport uses loopback UD
 
 The tested device is a MOTU M4 using USB Audio Class 2 at 48 kHz with four input and four output channels. The negotiated USB endpoints in the hardware test were input endpoint 0x81 and output endpoint 0x01. The test confirmed a stable attach, ongoing transfers on both isochronous endpoints, zero reported IOKit transfer errors, and a short playback tone arriving at the HAL-to-USB/IP relay.
 
-This is a hardware-specific compatibility result, not a guarantee for every interface, sample format, endpoint layout, USB hub, or network. USB mass storage remains unsupported.
+This is a hardware-specific compatibility result, not a guarantee for every interface, sample format, endpoint layout, USB hub, or network. USB mass storage uses a separate BOT/SCSI path; see the hardware test record.
 
 ## HAL lifecycle
 

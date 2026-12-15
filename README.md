@@ -1,85 +1,84 @@
-# MacUSBIP — USB/IP for macOS
+# MacUSBIP
 
-**Mac-to-Mac USB/IP with working USB audio transport through a Core Audio HAL plugin.** MacUSBIP shares USB devices from one Mac and attaches them on another. The tested audio path uses a temporary virtual Core Audio device to bridge PCM to and from USB/IP isochronous transfers. A MOTU M4 has been tested with four input and four output channels at 48 kHz.
+**USB/IP client and sharing server for macOS.** Share a USB device from one Mac and attach it on another. MacUSBIP provides a SwiftUI app and a diagnostic CLI backed by the same Go transport engine.
 
-> Many macOS USB/IP clients document USB audio and other isochronous devices as unsupported; for example, [usbip-macos lists isochronous devices as a limitation](https://github.com/karstx/usbip-macos#limitations). MacUSBIP adds an end-to-end HAL audio bridge for the tested MOTU M4 path. The HAL plugin exposes virtual speakers and a virtual microphone on the receiving Mac; USB/IP carries audio in both directions to the remote USB audio device.
+The tested Mac-to-Mac paths include USB mass storage mounted in Finder and USB audio through a temporary Core Audio HAL plugin. Hardware support is device-specific. See the [hardware test record](docs/TESTED-HARDWARE.md) for the exact configurations and limitations.
 
-## Download
+## Features
 
-The current notarized universal release is [MacUSBIP 0.1.49](https://github.com/tarekwasfy01/MacUSBIP/releases/tag/v0.1.49).
+| Feature | Behavior |
+| --- | --- |
+| Discovery | Find USB/IP servers on the local network or enter a host and port. |
+| Sharing | Select local USB devices and start or stop the privileged sharing server. Only selected devices are exported. |
+| USB attach | Enumerate and attach supported remote devices through Apple's USB host-controller interface. Detach from the app or CLI. |
+| Mass storage | USB BOT/SCSI devices can appear as macOS disks and mount in Finder. Udisk 2.0 passed a cross-Mac Finder mount and file write, copy, rename, readback and hash checks. |
+| Audio | A temporary Core Audio HAL plugin exposes virtual audio endpoints. The tested MOTU M4 supports four input and four output channels at 48 kHz through the Mac-to-Mac USB/IP audio path. |
+| Diagnostics | Inspect descriptors, view detailed transfer logs, export diagnostics and use the CLI for repeatable tests. |
 
-- [Notarized installer package](https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.49/MacUSBIP-0.1.49.pkg)
-- [Notarized universal app ZIP](https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.49/MacUSBIP-0.1.49-app.zip)
-- [SHA-256 checksums](https://github.com/tarekwasfy01/MacUSBIP/releases/download/v0.1.49/MacUSBIP-0.1.49.sha256)
+Mass storage remains experimental across untested drives and filesystems. A USB bridge being active does not by itself prove a filesystem mounted. Audio is tested on the MOTU M4 configuration above, not every USB audio interface.
 
-The app and installer are Developer ID signed, Apple-notarized, and stapled. The universal build supports Apple silicon and Intel Macs.
+## Install
 
-## What works
+The [GitHub Releases page](https://github.com/tarekwasfy01/MacUSBIP/releases) contains published builds. Prefer the Developer ID signed and notarized PKG. The app ZIP is useful for inspection and testing, but the PKG installs the privileged sharing helper needed to share devices.
 
-- Discover USB/IP servers on the local network or enter a server address.
-- List, share, attach, and detach USB devices using the app and its diagnostic CLI.
-- Attach HID devices through Apple's USB host controller interface.
-- Carry USB Audio Class audio between Macs through USB/IP isochronous transfers and the MacUSBIP Core Audio HAL plugin.
-- Route macOS system output to the remote device and route the remote device's USB audio input to a virtual microphone.
-- Expose four input and four output channels for devices such as the MOTU M4 at 48 kHz.
+- macOS 14 or newer, on Apple silicon or Intel.
+- Administrator authorization is required to install or start the sharing helper and to install or remove the temporary audio HAL plugin.
+- Use a trusted LAN or an appropriately secured tunnel. USB/IP does not authenticate peers or encrypt traffic.
 
-The GUI and CLI use the same Go attach and audio transport paths.
+## Share a device
+
+1. Install the PKG on the host Mac. Open MacUSBIP and select **Share**.
+2. Connect the USB device and enable its share switch. Start the server and approve the macOS administrator prompt.
+3. On the receiving Mac, open **Connect**, find the host or enter `host:3240`, then refresh.
+4. Select the device and choose **Attach selected**. For storage, check Finder or Disk Utility for the mounted volume. For USB audio, select **System audio** instead.
+5. Eject a mounted disk in Finder before detaching it. Stop system audio or detach the USB bridge when finished. Stop the host server when it is no longer needed.
+
+The host may release its local driver while a device is exported. Do not mount or write the same storage device on both Macs. Do not detach storage during writes.
 
 ## Audio transport
 
-On the receiving Mac, starting **System audio** installs the bundled MacUSBIP Audio HAL plugin with administrator authorization. Core Audio then sees virtual speakers and a virtual microphone. MacUSBIP routes system output through the HAL plugin to USB/IP isochronous OUT and routes USB/IP isochronous IN back to the virtual microphone.
+On the receiving Mac, **System audio** installs the bundled HAL plugin with administrator approval. Core Audio exposes MacUSBIP virtual speakers and a virtual microphone. Playback travels from Core Audio through the local PCM relay and USB/IP isochronous OUT to the remote device. Capture travels in the opposite direction through isochronous IN. The app restores the previous output and removes its temporary plugin when the stream stops.
 
-The HAL plugin opens its local audio bridge as soon as Core Audio loads it, so USB input can start before an application opens the virtual microphone. When audio stops or the device detaches, MacUSBIP restores the previous audio output and removes its temporary HAL installation. The physical USB audio device is held exclusively by the USB/IP session while streaming.
+Installing or removing the HAL plugin restarts Core Audio and may interrupt other audio applications. See [Audio transport](docs/AUDIO-TRANSPORT.md) for lifecycle and troubleshooting.
 
-**Tested device:** MOTU M4, 48 kHz, four input and four output channels. A live test confirmed a sustained attach, continuous isochronous transfers, and a short test tone reaching the USB/IP audio relay. See [Audio transport and test notes](docs/AUDIO-TRANSPORT.md) and [tested hardware](docs/TESTED-HARDWARE.md).
+## CLI
 
-## Other device classes
+The installed executable is `/Applications/USBIP Client.app/Contents/MacOS/USBIPMac`. Use `--usbip-cli help` for the command list. The [complete CLI reference](docs/CLI.md) covers discovery, sharing, attach, audio, configuration, logs and remote control.
 
-HID attachment has been tested with a Logitech USB Optical Mouse. USB mass storage is currently unsupported: flash-drive enumeration did not complete in testing. Other device classes and audio interfaces have not all been tested; compatibility depends on descriptors, endpoint types, and macOS device support.
+```sh
+USBIP="/Applications/USBIP Client.app/Contents/MacOS/USBIPMac"
+"$USBIP" --usbip-cli discover
+"$USBIP" --usbip-cli list 192.168.1.20:3240
+"$USBIP" --usbip-cli attach 192.168.1.20:3240 20-2 --debug
+```
 
-## Requirements
+The attach command stays running until Ctrl+C. Use the GUI or CLI for a session, and avoid attaching the same device twice.
 
-- macOS 14 or newer.
-- A USB/IP peer reachable on a trusted LAN or secured network tunnel. USB/IP does not provide encryption or peer authentication.
-- Apple-authorized USB host-controller-interface provisioning for client attach. The signed release embeds the authorized Developer ID profile; no profile or signing credential is included in source.
-- Administrator authorization for the optional root sharing daemon and for installing/removing the temporary audio HAL plugin.
+## Build and test
 
-## Install and use
+Install Xcode command line tools and Go 1.25 or newer. The build scripts use `GO` when supplied and otherwise look for Go on PATH.
 
-1. Download and open the notarized PKG, or unzip the standalone app.
-2. On the host Mac, start the USB/IP server and share the desired device.
-3. On the receiving Mac, discover the host or enter its address and refresh the device list.
-4. Attach a supported HID device. For audio devices, use **System audio** to install and start the HAL-backed audio route.
-5. Detach or stop system audio when finished.
+```sh
+./scripts/build.sh
+./scripts/build-universal.sh
+go test ./...
+python3 -m unittest discover -s tools -p 'test_*.py'
+MACUSBIP_SIMULATOR_TEST=1 go test ./internal/usbipclient -run TestRAMDiskWireRoundTrip -count=1
+```
 
-Sharing gives the remote Mac exclusive ownership for the duration of the session. The host may release its local driver while the device is shared.
-
-## Build from source
-
-Install Xcode command line tools and Go 1.27.4 or newer. Then build a single-architecture app:
-
-    ./scripts/build.sh
-
-Build a universal app for arm64 and x86_64:
-
-    ./scripts/build-universal.sh
-
-The app is emitted under build. A local HAL driver can be built with:
-
-    ./Audio/build-hal.sh
-
-Actual USB attachment requires Apple's authorized HCI entitlement and provisioning profile. Local release signing also needs Developer ID credentials and notarization access. Never commit signing identities, private keys, API keys, or provisioning profiles.
+Unsigned builds are for development. Native USB attachment requires Apple's authorized USB host-controller entitlement and matching provisioning profile. Public distribution also requires Developer ID signing and notarization. See [Distribution](docs/DISTRIBUTION.md) for the release process. The loopback RAM simulator never accesses physical disks.
 
 ## Documentation
 
-- [Audio transport and HAL lifecycle](docs/AUDIO-TRANSPORT.md)
+- [CLI reference](docs/CLI.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Audio transport and HAL lifecycle](docs/AUDIO-TRANSPORT.md)
 - [Hardware test record](docs/TESTED-HARDWARE.md)
-- [Security notes](docs/SECURITY.md)
+- [Security and reporting](docs/SECURITY.md)
 - [Distribution and signing](docs/DISTRIBUTION.md)
-- [Release notes](CHANGELOG.md)
+- [Changelog](CHANGELOG.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 
 ## License
 
-MacUSBIP's original application and Go engine are BSD-2-Clause. Vendored components retain their own licenses; see [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md).
+Original MacUSBIP source is BSD-2-Clause. Vendored components retain their respective licenses. See [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md).
