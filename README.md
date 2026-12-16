@@ -19,14 +19,15 @@ Mass storage remains experimental across untested drives and filesystems. A USB 
 
 ## Install
 
-Install the latest release through the [MacUSBIP Homebrew tap](https://github.com/tarekwasfy01/homebrew-macusbip):
+The Homebrew Cask is maintained in this repository at `Casks/macusbip.rb`. Add the main MacUSBIP repository as a custom tap and trust it in Homebrew:
 
 ```sh
-brew tap tarekwasfy01/macusbip
+brew tap tarekwasfy01/macusbip https://github.com/tarekwasfy01/MacUSBIP.git
+brew trust https://github.com/tarekwasfy01/MacUSBIP.git
 brew install --cask macusbip
 ```
 
-The tap installs the Developer ID signed and notarized PKG, which includes the privileged sharing helper. macOS requests administrator approval during installation. Upgrade with `brew upgrade --cask macusbip` and remove it with `brew uninstall --cask macusbip`.
+The cask installs the Developer ID signed and notarized PKG, which includes the privileged sharing helper. macOS requests administrator approval during installation. Upgrade with `brew upgrade --cask macusbip` and remove it with `brew uninstall --cask macusbip`.
 
 The [GitHub Releases page](https://github.com/tarekwasfy01/MacUSBIP/releases) also provides the signed PKG and app ZIP for direct download. The app ZIP is useful for inspection and testing, while the PKG is recommended for normal installation.
 

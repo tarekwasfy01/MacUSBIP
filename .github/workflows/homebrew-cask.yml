@@ -1,0 +1,20 @@
+name: Homebrew cask audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  audit:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tap the main repository
+        run: brew tap tarekwasfy01/macusbip https://github.com/tarekwasfy01/MacUSBIP.git
+      - name: Trust the tap for CI
+        run: brew trust https://github.com/tarekwasfy01/MacUSBIP.git
+      - name: Audit the cask and release download
+        run: brew audit --cask --strict --online tarekwasfy01/macusbip/macusbip
+      - name: Check cask style
+        run: brew style --cask tarekwasfy01/macusbip/macusbip
