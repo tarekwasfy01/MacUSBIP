@@ -1,6 +1,7 @@
 # MacUSBIP
 
 [![PyPI version](https://img.shields.io/pypi/v/macusbip.svg)](https://pypi.org/project/macusbip/)
+<a href="https://pkg.go.dev/github.com/tarekwasfy01/MacUSBIP"><img src="https://pkg.go.dev/badge/github.com/tarekwasfy01/MacUSBIP.svg" alt="Go Reference"></a>
 
 **USB/IP client and sharing server for macOS.** Share a USB device from one Mac and attach it on another. MacUSBIP provides a SwiftUI app and a diagnostic CLI backed by the same Go transport engine.
 
@@ -47,6 +48,20 @@ The installer asks macOS for administrator approval. Check the embedded package 
 The [GitHub Releases page](https://github.com/tarekwasfy01/MacUSBIP/releases) provides the signed PKG and app ZIP for direct download. Download the PKG and open it to install the app and privileged sharing helper. The app ZIP is useful for inspection and testing, while the PKG is recommended for normal installation.
 
 The [Python package README](python-package/README.md) documents the installer command and the complete MacUSBIP app CLI.
+
+### Go SDK
+
+The [`go-package` branch](https://github.com/tarekwasfy01/MacUSBIP/tree/go-package) provides Go packages for the USB/IP client and transfer APIs, the macOS attach bridge, and the signed PKG installer. Go 1.21 or newer is required. Native macOS attachment requires cgo and Apple's authorized USB host-controller entitlement; using the SDK does not grant that entitlement to another app.
+
+Install the package you need from the branch:
+
+```sh
+go get github.com/tarekwasfy01/MacUSBIP/pkg/usbip@go-package
+go get github.com/tarekwasfy01/MacUSBIP/pkg/macos@go-package
+go get github.com/tarekwasfy01/MacUSBIP/pkg/installer@go-package
+```
+
+The installer package verifies and extracts the embedded notarized PKG and can invoke Apple's installer with macOS administrator authorization. See the [Go SDK guide](https://github.com/tarekwasfy01/MacUSBIP/blob/go-package/docs/GO-PACKAGE.md) for API examples and details. The USB/IP export server remains implemented in Swift.
 
 - macOS 14 or newer, on Apple silicon or Intel.
 - Administrator authorization is required to install or start the sharing helper and to install or remove the temporary audio HAL plugin.
