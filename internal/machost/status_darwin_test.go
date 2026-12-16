@@ -8,7 +8,7 @@ import (
 	"io"
 	"net"
 	"testing"
-	"usbip-mac/internal/usbipclient"
+	"github.com/tarekwasfy01/MacUSBIP/internal/usbipclient"
 )
 
 func TestNativeUSBStatusMapping(t *testing.T) {

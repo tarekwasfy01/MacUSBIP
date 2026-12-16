@@ -17,8 +17,8 @@ mkdir -p "$ROOT/build"
 export GOCACHE="${GOCACHE:-$ROOT/build/go-cache-$GO_ARCH}"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-local}"
 export GO111MODULE=off
-mkdir -p "$ROOT/build/gopath/src"
-ln -sfn "$ROOT" "$ROOT/build/gopath/src/usbip-mac"
+mkdir -p "$ROOT/build/gopath/src/github.com/tarekwasfy01"
+ln -sfn "$ROOT" "$ROOT/build/gopath/src/github.com/tarekwasfy01/MacUSBIP"
 ARCHS="$ARCH" "$ROOT/scripts/build-server-core.sh"
 GO="${GO:-$ROOT/tools/go1.27.4/bin/go}"
 if [[ ! -x "$GO" ]]; then GO="$(command -v go || true)"; fi
@@ -51,7 +51,7 @@ PY
 CGO_ENABLED=1 GOOS=darwin GOARCH="$GO_ARCH" CC=clang MACOSX_DEPLOYMENT_TARGET=14.0 \
   CGO_CFLAGS="-target $ARCH-apple-macos14.0 -isysroot $SDK" \
   CGO_LDFLAGS="-target $ARCH-apple-macos14.0 -isysroot $SDK" \
-  GOPATH="$ROOT/build/gopath" "$GO" build -buildmode=c-shared -o "$TEMP/Contents/Frameworks/libUSBIPMac.dylib" usbip-mac/cmd/usbip-app
+  GOPATH="$ROOT/build/gopath" "$GO" build -buildmode=c-shared -o "$TEMP/Contents/Frameworks/libUSBIPMac.dylib" github.com/tarekwasfy01/MacUSBIP/cmd/usbip-app
 rm -f "$TEMP/Contents/Frameworks/libUSBIPMac.h"
 cp "$ROOT/build/USBIPServerLibraries/libCommon.dylib" "$TEMP/Contents/Frameworks/"
 cp "$ROOT/build/USBIPServerLibraries/libUSBIPDCore.dylib" "$TEMP/Contents/Frameworks/"

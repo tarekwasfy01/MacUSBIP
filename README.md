@@ -81,9 +81,23 @@ USBIP="/Applications/USBIP Client.app/Contents/MacOS/USBIPMac"
 
 The attach command stays running until Ctrl+C. Use the GUI or CLI for a session, and avoid attaching the same device twice.
 
+## Go SDK
+
+The Go module exposes the USB/IP client and transfer APIs, macOS native attach bridge, and PKG installer API:
+
+Go 1.21 or newer is required. Native macOS attachment also needs cgo and Apple's authorized USB host-controller entitlement.
+
+```sh
+go get github.com/tarekwasfy01/MacUSBIP/pkg/usbip@go-package
+go get github.com/tarekwasfy01/MacUSBIP/pkg/macos@go-package
+go get github.com/tarekwasfy01/MacUSBIP/pkg/installer@go-package
+```
+
+The USB/IP export server remains implemented in Swift. The Go SDK provides the existing Go client and transport APIs. See the [complete Go API guide](docs/GO-PACKAGE.md).
+
 ## Build and test
 
-Install Xcode command line tools and Go 1.25 or newer. The build scripts use `GO` when supplied and otherwise look for Go on PATH.
+Install Xcode command line tools and Go 1.21 or newer. The build scripts use `GO` when supplied and otherwise look for Go on PATH.
 
 ```sh
 ./scripts/build.sh

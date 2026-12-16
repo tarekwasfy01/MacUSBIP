@@ -19,8 +19,8 @@ import (
 	"time"
 	"unsafe"
 
-	"usbip-mac/internal/machost"
-	"usbip-mac/internal/usbipclient"
+	"github.com/tarekwasfy01/MacUSBIP/internal/machost"
+	"github.com/tarekwasfy01/MacUSBIP/internal/usbipclient"
 )
 
 var active struct {

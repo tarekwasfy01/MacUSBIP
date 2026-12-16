@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 	"time"
-	"usbip-mac/internal/usbipclient"
+	"github.com/tarekwasfy01/MacUSBIP/internal/usbipclient"
 )
 
 // NativeControlEndpointWorker handles Apple's EP0 stages. Apple exposes one

@@ -14,7 +14,7 @@ import (
 	"io"
 	"net"
 	"unsafe"
-	"usbip-mac/internal/usbipclient"
+	"github.com/tarekwasfy01/MacUSBIP/internal/usbipclient"
 )
 
 type nativeNormalSource interface {

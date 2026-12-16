@@ -8,7 +8,7 @@ import (
 	"errors"
 	"io"
 	"testing"
-	"usbip-mac/internal/usbipclient"
+	"github.com/tarekwasfy01/MacUSBIP/internal/usbipclient"
 )
 
 type partialNativeBridge struct {

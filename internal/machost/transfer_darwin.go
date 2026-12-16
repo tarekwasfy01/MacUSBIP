@@ -12,7 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"usbip-mac/internal/usbipclient"
+	"github.com/tarekwasfy01/MacUSBIP/internal/usbipclient"
 )
 
 // NativeMessage is a value copy of an Apple IOUSBHostCIMessage. Queue pointers

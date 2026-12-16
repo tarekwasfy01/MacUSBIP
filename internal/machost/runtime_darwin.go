@@ -24,7 +24,7 @@ import (
 	"sync"
 	"time"
 	"unsafe"
-	"usbip-mac/internal/usbipclient"
+	"github.com/tarekwasfy01/MacUSBIP/internal/usbipclient"
 )
 
 type nativeRuntimeWorker interface {
