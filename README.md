@@ -1,5 +1,7 @@
 # MacUSBIP
 
+[![PyPI version](https://img.shields.io/pypi/v/macusbip.svg)](https://pypi.org/project/macusbip/)
+
 **USB/IP client and sharing server for macOS.** Share a USB device from one Mac and attach it on another. MacUSBIP provides a SwiftUI app and a diagnostic CLI backed by the same Go transport engine.
 
 The tested Mac-to-Mac paths include USB mass storage mounted in Finder and USB audio through a temporary Core Audio HAL plugin. Hardware support is device-specific. See the [hardware test record](docs/TESTED-HARDWARE.md) for the exact configurations and limitations.
@@ -29,7 +31,22 @@ brew install --cask macusbip
 
 The cask installs the Developer ID signed and notarized PKG, which includes the privileged sharing helper. macOS requests administrator approval during installation. Upgrade with `brew upgrade --cask macusbip` and remove it with `brew uninstall --cask macusbip`.
 
-The [GitHub Releases page](https://github.com/tarekwasfy01/MacUSBIP/releases) also provides the signed PKG and app ZIP for direct download. The app ZIP is useful for inspection and testing, while the PKG is recommended for normal installation.
+### Install from PyPI
+
+The [`macusbip` package on PyPI](https://pypi.org/project/macusbip/) bundles the signed MacUSBIP installer. Install the Python wrapper, then run its command to launch Apple's installer:
+
+```sh
+python3 -m pip install macusbip
+macusbip
+```
+
+The installer asks macOS for administrator approval. Check the embedded package before launching it with `macusbip verify`. Pip installs the wrapper only; it does not run privileged installers automatically. This method requires Python 3.9 or newer.
+
+### Install directly from a GitHub release
+
+The [GitHub Releases page](https://github.com/tarekwasfy01/MacUSBIP/releases) provides the signed PKG and app ZIP for direct download. Download the PKG and open it to install the app and privileged sharing helper. The app ZIP is useful for inspection and testing, while the PKG is recommended for normal installation.
+
+The [Python package README](python-package/README.md) documents the installer command and the complete MacUSBIP app CLI.
 
 - macOS 14 or newer, on Apple silicon or Intel.
 - Administrator authorization is required to install or start the sharing helper and to install or remove the temporary audio HAL plugin.
