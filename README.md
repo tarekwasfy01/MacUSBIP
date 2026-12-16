@@ -19,7 +19,16 @@ Mass storage remains experimental across untested drives and filesystems. A USB 
 
 ## Install
 
-The [GitHub Releases page](https://github.com/tarekwasfy01/MacUSBIP/releases) contains published builds. Prefer the Developer ID signed and notarized PKG. The app ZIP is useful for inspection and testing, but the PKG installs the privileged sharing helper needed to share devices.
+Install the latest release through the [MacUSBIP Homebrew tap](https://github.com/tarekwasfy01/homebrew-macusbip):
+
+```sh
+brew tap tarekwasfy01/macusbip
+brew install --cask macusbip
+```
+
+The tap installs the Developer ID signed and notarized PKG, which includes the privileged sharing helper. macOS requests administrator approval during installation. Upgrade with `brew upgrade --cask macusbip` and remove it with `brew uninstall --cask macusbip`.
+
+The [GitHub Releases page](https://github.com/tarekwasfy01/MacUSBIP/releases) also provides the signed PKG and app ZIP for direct download. The app ZIP is useful for inspection and testing, while the PKG is recommended for normal installation.
 
 - macOS 14 or newer, on Apple silicon or Intel.
 - Administrator authorization is required to install or start the sharing helper and to install or remove the temporary audio HAL plugin.
