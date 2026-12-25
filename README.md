@@ -32,14 +32,6 @@ brew install --cask macusbip
 
 The cask installs the Developer ID signed and notarized PKG, which includes the privileged sharing helper. macOS requests administrator approval during installation. Upgrade with `brew upgrade --cask macusbip` and remove it with `brew uninstall --cask macusbip`.
 
-The same tap also provides [Zero-Driver Virtual Audio Cable for Mac](https://github.com/tarekwasfy01/Zero-Driver-Virtual-Audio-Cable-for-Mac), a local Core Audio loopback app. Install it with:
-
-```sh
-brew install --cask zero-driver-virtual-audio-cable
-```
-
-On first launch, enable its **Only System Audio Recording** permission in System Settings and reopen the app. It installs no separate kernel or device driver. Remove it with `brew uninstall --cask zero-driver-virtual-audio-cable`.
-
 ### Install from PyPI
 
 The [`macusbip` package on PyPI](https://pypi.org/project/macusbip/) bundles the signed MacUSBIP installer. Install the Python wrapper, then run its command to launch Apple's installer:
