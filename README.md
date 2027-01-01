@@ -7,6 +7,20 @@
 
 The tested Mac-to-Mac paths include USB mass storage mounted in Finder and USB audio through a temporary Core Audio HAL plugin. Hardware support is device-specific. See the [hardware test record](docs/TESTED-HARDWARE.md) for the exact configurations and limitations.
 
+## Compatibility
+
+| Connection | HID | Audio | Mass Storage |
+|---|:---:|:---:|:---:|
+| Mac → Mac | 🟢 | 🟢 | 🟢 |
+| Mac → Linux | 🟢 | 🟢 | 🟢 |
+| Linux → Mac | 🟢 | 🟢 | 🟢 |
+| Mac → Windows | 🟢 | 🟢 | 🟢 |
+| Windows → Mac | 🟢 | 🟢 | 🟢 |
+
+🟢 means at least one successful test for the listed device class. Results are device-specific. Audio includes USB transport tests, and the Mac → Windows storage result covers USB enumeration. Some Windows tests used a relay or a direct USB/IP probe. See the [detailed test notes](docs/COMPATIBILITY-TESTS.md) for devices, tools and limitations.
+
+[Compatibility details](docs/COMPATIBILITY-MATRIX.md)
+
 ## Features
 
 | Feature | Behavior |
@@ -115,6 +129,8 @@ Unsigned builds are for development. Native USB attachment requires Apple's auth
 - [CLI reference](docs/CLI.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Audio transport and HAL lifecycle](docs/AUDIO-TRANSPORT.md)
+- [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)
+- [Cross-platform test notes](docs/COMPATIBILITY-TESTS.md)
 - [Hardware test record](docs/TESTED-HARDWARE.md)
 - [Security and reporting](docs/SECURITY.md)
 - [Distribution and signing](docs/DISTRIBUTION.md)
